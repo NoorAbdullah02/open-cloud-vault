@@ -7,11 +7,6 @@ on:
       - 'apps/mobile/**'
       - '.github/workflows/build-android-apk.yml'
   workflow_dispatch:
-    inputs:
-      tag_name:
-        description: 'Target Release Tag Name (e.g. v1.0.74)'
-        required: false
-        default: 'v1.0.74'
 
 permissions:
   contents: write
@@ -22,6 +17,91 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve version from pubspec.yaml
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PUBSPEC="apps/mobile/pubspec.yaml"
+
+          # Single source of truth: `version: 1.2.3+45` in apps/mobile/pubspec.yaml
+          RAW=$(sed -n 's/^version:[[:space:]]*//p' "$PUBSPEC" | head -1 | tr -d '[:space:]')
+          if [ -z "$RAW" ]; then
+            echo "::error::$PUBSPEC has no 'version:' line"
+            exit 1
+          fi
+          if [[ "$RAW" != *+* ]]; then
+            echo "::error::$PUBSPEC version '$RAW' must be '<semver>+<build>' (e.g. 1.0.75+75)"
+            exit 1
+          fi
+          VERSION="${RAW%%+*}"
+          BUILD="${RAW##*+}"
+
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unsupported version '$VERSION' in $PUBSPEC (expected MAJOR.MINOR.PATCH)"
+            exit 1
+          fi
+          if ! [[ "$BUILD" =~ ^[0-9]+$ ]]; then
+            echo "::error::Build number '$BUILD' in $PUBSPEC must be numeric"
+            exit 1
+          fi
+
+          MAJOR_MINOR="${VERSION%.*}"
+          PATCH="${VERSION##*.}"
+
+          # The in-app updater parses the build number out of a `v1.0.<build>`
+          # tag (see apps/mobile/lib/core/updater_service.dart), so keep the
+          # major.minor at 1.0 and the patch equal to the build number.
+          if [ "$MAJOR_MINOR" != "1.0" ]; then
+            echo "::error::Version $VERSION is outside the v1.0.x scheme the updater parses. Update updater_service.dart before releasing $VERSION."
+            exit 1
+          fi
+          if [ "$PATCH" != "$BUILD" ]; then
+            echo "::error::$PUBSPEC version '$RAW' must keep patch and build in sync (e.g. 1.0.75+75); the tag patch is the build number phones compare against."
+            exit 1
+          fi
+
+          TAG="v$VERSION"
+
+          # Build numbers must only move forward: publishing a lower build lets an
+          # older latest tag win (v1.0.73 tag + build 73) and the updater then
+          # never offers the APK.
+          PUBLISHED_MAX=0
+          while IFS= read -r t; do
+            [ -z "$t" ] && continue
+            b=$(printf '%s' "$t" | sed -n 's/^v1\.0\.\([0-9]\+\)$/\1/p')
+            if [ -n "$b" ] && [ "$b" -gt "$PUBLISHED_MAX" ]; then
+              PUBLISHED_MAX="$b"
+            fi
+          done < <(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName' 2>/dev/null || true)
+
+          if [ "$BUILD" -lt "$PUBLISHED_MAX" ]; then
+            NEXT=$((PUBLISHED_MAX + 1))
+            echo "::error::pubspec build $BUILD is behind the already published build $PUBLISHED_MAX. Bump $PUBSPEC to 1.0.$NEXT+$NEXT and push again."
+            exit 1
+          fi
+
+          {
+            echo "version=$VERSION"
+            echo "build=$BUILD"
+            echo "tag=$TAG"
+            echo "published_max=$PUBLISHED_MAX"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Android release"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| pubspec version | \`$RAW\` |"
+            echo "| release tag | \`$TAG\` |"
+            echo "| build number | \`$BUILD\` |"
+            echo "| highest published build | \`$PUBLISHED_MAX\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Resolved $TAG (build $BUILD), highest published build $PUBLISHED_MAX"
 
       - uses: actions/setup-java@v4
         with:
@@ -47,50 +127,26 @@ jobs:
       - name: Install dependencies, generate launcher icon & build APK
         working-directory: apps/mobile
         run: |
-          TARGET_TAG="${{ github.event.inputs.tag_name }}"
-          if [ -z "$TARGET_TAG" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TARGET_TAG="${{ github.ref_name }}"
-          fi
-          [ -z "$TARGET_TAG" ] && TARGET_TAG="v1.0.74"
-          BUILD_NUM=$(echo "$TARGET_TAG" | sed -n 's/.*v1\.0\.\([0-9]*\).*/\1/p')
-          [ -z "$BUILD_NUM" ] && BUILD_NUM="74"
-          VERSION="${TARGET_TAG#v}"
-          if ! [[ "$VERSION" =~ ^[0-9] ]]; then
-            VERSION="1.0.74"
-          fi
           flutter pub get
           dart run flutter_launcher_icons
-          flutter build apk --release --build-name=$VERSION --build-number=$BUILD_NUM --dart-define=API_URL=https://drive.noor.is-a.dev/api --dart-define=APP_BUILD_NUMBER=$BUILD_NUM
+          flutter build apk --release \
+            --build-name=${{ steps.version.outputs.version }} \
+            --build-number=${{ steps.version.outputs.build }} \
+            --dart-define=API_URL=https://drive.noor.is-a.dev/api \
+            --dart-define=APP_BUILD_NUMBER=${{ steps.version.outputs.build }}
           cp build/app/outputs/flutter-apk/app-release.apk noor-drive.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: noor-drive-apk
+          name: noor-drive-apk-${{ steps.version.outputs.build }}
           path: apps/mobile/noor-drive.apk
-
-      - name: Determine Target Release Tag
-        id: release_tag
-        run: |
-          TAG="${{ github.event.inputs.tag_name }}"
-          if [ -z "$TAG" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TAG="${{ github.ref_name }}"
-          fi
-          if [ -z "$TAG" ] || [ "$TAG" = "false" ]; then
-            TAG=$(gh release view --json tagName -q .tagName 2>/dev/null || echo "")
-          fi
-          if [ -z "$TAG" ] || [ "$TAG" = "false" ]; then
-            TAG="v1.0.74"
-          fi
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.release_tag.outputs.tag }}
-          name: NOOR DRIVE Android ${{ steps.release_tag.outputs.tag }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: NOOR DRIVE Android ${{ steps.version.outputs.tag }}
           files: apps/mobile/noor-drive.apk
           make_latest: true
 
@@ -98,8 +154,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         continue-on-error: true
         run: |
-          TAG="${{ steps.release_tag.outputs.tag }}"
-          gh workflow run "Build Multi-Platform Desktop & Mobile Apps" -f tag_name="$TAG" || true
+          gh workflow run "Build Multi-Platform Desktop & Mobile Apps" -f tag_name="${{ steps.version.outputs.tag }}" || true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
