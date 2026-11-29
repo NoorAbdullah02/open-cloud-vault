@@ -92,7 +92,8 @@ async function bootstrap() {
     }),
   );
 
-  const port = parseInt(process.env.PORT || process.env.API_PORT || '4000', 10);
+  const parsedPort = parseInt(process.env.PORT || process.env.API_PORT || '4000', 10);
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 4000;
   const server = app.getHttpServer();
   // Disable timeouts to support long-running massive file uploads (up to 100GB+)
   if (server) {
