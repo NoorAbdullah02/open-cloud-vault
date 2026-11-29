@@ -3,7 +3,7 @@
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
-#define MyAppPublisher "Noor Abdullah"
+#define MyAppPublisher "Sheikh Noor Abdullah"
 #define MyAppURL "https://drive.noor.is-a.dev"
 #define MyAppExeName "noor_drive_app.exe"
 

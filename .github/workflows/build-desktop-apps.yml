@@ -86,7 +86,7 @@ jobs:
           Section: utils
           Priority: optional
           Architecture: amd64
-          Maintainer: Noor Abdullah <noorabdullah@example.com>
+          Maintainer: Sheikh Noor Abdullah <noorabdullah@example.com>
           Description: NOOR DRIVE Desktop Cloud Vault
            Multi-platform personal cloud vault with ~/NoorDrive local folder auto-sync.
           EOF

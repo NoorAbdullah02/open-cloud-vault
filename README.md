@@ -3,11 +3,11 @@
 <div align="center">
 
 [![Live Web App](https://img.shields.io/badge/Live%20Web%20App-drive.noor.is--a.dev-4F46E5?style=for-the-badge&logo=cloudflare&logoColor=white)](https://drive.noor.is-a.dev)
-[![Release v1.0.72](https://img.shields.io/badge/Release-v1.0.72-7C3AED?style=for-the-badge&logo=github&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
+[![Release v1.0.74](https://img.shields.io/badge/Release-v1.0.74-7C3AED?style=for-the-badge&logo=github&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
 [![Windows App](https://img.shields.io/badge/Windows-Setup%20%26%20Portable-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
 [![macOS App](https://img.shields.io/badge/macOS-Universal%20DMG-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
 [![Ubuntu Linux](https://img.shields.io/badge/Ubuntu%20Linux-.deb%20%26%20.tar.gz-E95420?style=for-the-badge&logo=ubuntu&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
-[![Android APK](https://img.shields.io/badge/Android%20APK-Build%2072-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
+[![Android APK](https://img.shields.io/badge/Android%20APK-Build%2074-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
 [![Zero-Install WebDAV](https://img.shields.io/badge/Zero--Install-WebDAV%20Mount-10B981?style=for-the-badge&logo=networkwired&logoColor=white)](https://drive.noor.is-a.dev)
 
 <br/>
@@ -319,4 +319,4 @@ This repository includes [`render.yaml`](./render.yaml) to host both the Next.js
 
 ## 📄 License
 This project is open-source under the [MIT License](LICENSE).  
-Copyright © 2026 [Noor Abdullah](https://github.com/NoorAbdullah02). All rights reserved.
+Copyright © 2026 [Sheikh Noor Abdullah](https://github.com/NoorAbdullah02). All rights reserved.

@@ -3160,8 +3160,8 @@ function DriveDashboardContent() {
 
               <img
                 src="/owner.jpg"
-                alt="Noor Abdullah"
-                title="Noor Abdullah (Owner)"
+                alt="Sheikh Noor Abdullah"
+                title="Sheikh Noor Abdullah (Owner)"
                 onClick={openSecuritySettings}
                 className="w-7 h-7 sm:w-9 sm:h-9 rounded-full object-cover object-top border-2 border-indigo-500/30 cursor-pointer hover:scale-105 transition shadow-xs shrink-0"
               />
@@ -4556,7 +4556,7 @@ function DriveDashboardContent() {
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-400">Owner</span>
-                        <span className="font-semibold text-slate-800 dark:text-white">Noor Abdullah</span>
+                        <span className="font-semibold text-slate-800 dark:text-white">Sheikh Noor Abdullah</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-400">Uploaded</span>
