@@ -20,6 +20,7 @@ import { SharePermission } from '@prisma/client';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser, AuthUser } from '../common/decorators/current-user.decorator';
 import { SharesService } from './shares.service';
+import { APP_VERSION_TAG } from '../common/app-version.generated';
 
 let cachedRelease: any = null;
 
@@ -71,7 +72,9 @@ export class SharesController {
     if (cachedRelease && Date.now() - cachedRelease.fetchedAt < 60_000) {
       return cachedRelease;
     }
-    const defaultTag = 'v1.0.74';
+    // Fallback only (GitHub API unreachable): kept in sync with pubspec.yaml by
+    // scripts/app-version.mjs, which runs before every API build.
+    const defaultTag = APP_VERSION_TAG;
     const baseReleaseUrl = 'https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest/download';
     let version = defaultTag;
     let apkAsset: any = null;

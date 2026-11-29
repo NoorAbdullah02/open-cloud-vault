@@ -1,5 +1,8 @@
 #define MyAppName "NOOR DRIVE"
-#define MyAppVersion "1.0.0"
+; The real version is passed by CI as /DMyAppVersion=<pubspec version>.
+#ifndef MyAppVersion
+  #define MyAppVersion "0.0.0"
+#endif
 #define MyAppPublisher "Noor Abdullah"
 #define MyAppURL "https://drive.noor.is-a.dev"
 #define MyAppExeName "noor_drive_app.exe"

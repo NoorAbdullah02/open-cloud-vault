@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - 'apps/mobile/**'
+      - 'scripts/app-version.mjs'
       - '.github/workflows/build-android-apk.yml'
   workflow_dispatch:
 
@@ -24,50 +25,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          PUBSPEC="apps/mobile/pubspec.yaml"
 
-          # Single source of truth: `version: 1.2.3+45` in apps/mobile/pubspec.yaml
-          RAW=$(sed -n 's/^version:[[:space:]]*//p' "$PUBSPEC" | head -1 | tr -d '[:space:]')
-          if [ -z "$RAW" ]; then
-            echo "::error::$PUBSPEC has no 'version:' line"
-            exit 1
-          fi
-          if [[ "$RAW" != *+* ]]; then
-            echo "::error::$PUBSPEC version '$RAW' must be '<semver>+<build>' (e.g. 1.0.75+75)"
-            exit 1
-          fi
-          VERSION="${RAW%%+*}"
-          BUILD="${RAW##*+}"
-
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Unsupported version '$VERSION' in $PUBSPEC (expected MAJOR.MINOR.PATCH)"
-            exit 1
-          fi
-          if ! [[ "$BUILD" =~ ^[0-9]+$ ]]; then
-            echo "::error::Build number '$BUILD' in $PUBSPEC must be numeric"
-            exit 1
-          fi
-
-          MAJOR_MINOR="${VERSION%.*}"
-          PATCH="${VERSION##*.}"
-
-          # The in-app updater parses the build number out of a `v1.0.<build>`
-          # tag (see apps/mobile/lib/core/updater_service.dart), so keep the
-          # major.minor at 1.0 and the patch equal to the build number.
-          if [ "$MAJOR_MINOR" != "1.0" ]; then
-            echo "::error::Version $VERSION is outside the v1.0.x scheme the updater parses. Update updater_service.dart before releasing $VERSION."
-            exit 1
-          fi
-          if [ "$PATCH" != "$BUILD" ]; then
-            echo "::error::$PUBSPEC version '$RAW' must keep patch and build in sync (e.g. 1.0.75+75); the tag patch is the build number phones compare against."
-            exit 1
-          fi
-
-          TAG="v$VERSION"
+          # Single source of truth: `version: <semver>+<build>` in
+          # apps/mobile/pubspec.yaml. The script validates the updater contract
+          # (v1.0.x, patch == build) and refreshes the generated version files.
+          OUT=$(node scripts/app-version.mjs --sync-generated)
+          eval "$OUT" # version, build, tag
+          printf '%s\n' "$OUT" >> "$GITHUB_OUTPUT"
 
           # Build numbers must only move forward: publishing a lower build lets an
-          # older latest tag win (v1.0.73 tag + build 73) and the updater then
-          # never offers the APK.
+          # older latest tag win (v1.0.73 tag + build 73) and the in-app updater
+          # then never offers the APK.
           PUBLISHED_MAX=0
           while IFS= read -r t; do
             [ -z "$t" ] && continue
@@ -77,31 +45,24 @@ jobs:
             fi
           done < <(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName' 2>/dev/null || true)
 
-          if [ "$BUILD" -lt "$PUBLISHED_MAX" ]; then
+          if [ "$build" -lt "$PUBLISHED_MAX" ]; then
             NEXT=$((PUBLISHED_MAX + 1))
-            echo "::error::pubspec build $BUILD is behind the already published build $PUBLISHED_MAX. Bump $PUBSPEC to 1.0.$NEXT+$NEXT and push again."
+            echo "::error::pubspec build $build is behind the already published build $PUBLISHED_MAX. Bump apps/mobile/pubspec.yaml to 1.0.$NEXT+$NEXT and push again."
             exit 1
           fi
-
-          {
-            echo "version=$VERSION"
-            echo "build=$BUILD"
-            echo "tag=$TAG"
-            echo "published_max=$PUBLISHED_MAX"
-          } >> "$GITHUB_OUTPUT"
+          echo "published_max=$PUBLISHED_MAX" >> "$GITHUB_OUTPUT"
 
           {
             echo "### Android release"
             echo ""
             echo "| field | value |"
             echo "| --- | --- |"
-            echo "| pubspec version | \`$RAW\` |"
-            echo "| release tag | \`$TAG\` |"
-            echo "| build number | \`$BUILD\` |"
+            echo "| release tag | \`$tag\` |"
+            echo "| build number | \`$build\` |"
             echo "| highest published build | \`$PUBLISHED_MAX\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "Resolved $TAG (build $BUILD), highest published build $PUBLISHED_MAX"
+          echo "Resolved $tag (build $build), highest published build $PUBLISHED_MAX"
 
       - uses: actions/setup-java@v4
         with:
@@ -153,7 +114,6 @@ jobs:
       - name: Trigger Desktop Builds for this Release
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         continue-on-error: true
-        run: |
-          gh workflow run "Build Multi-Platform Desktop & Mobile Apps" -f tag_name="${{ steps.version.outputs.tag }}" || true
+        run: gh workflow run "Build Multi-Platform Desktop & Mobile Apps" || true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
