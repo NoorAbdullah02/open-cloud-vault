@@ -63,12 +63,28 @@ export default function LoginPage() {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
+    // WebGL is not guaranteed: in-app browsers (Facebook/Instagram/LinkedIn),
+    // GPU-blocklisted devices and users with hardware acceleration disabled
+    // cannot create a context, and THREE throws. Unguarded, that exception
+    // unmounted the whole page and the passcode UI never appeared.
+    // Probe for a context first: THREE logs a console error before throwing, so
+    // checking up front keeps the console clean on WebGL-less browsers.
+    const probe = document.createElement('canvas');
+    const hasWebGl = !!(probe.getContext('webgl2') || probe.getContext('webgl'));
+    if (!hasWebGl) return;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      // No WebGL — keep the static gradient background, skip the animation.
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(window.innerWidth, window.innerHeight);
 

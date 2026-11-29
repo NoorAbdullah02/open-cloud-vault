@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -53,7 +54,7 @@ class ApiClient {
     'API_URL',
     defaultValue: 'https://drive.noor.is-a.dev/api',
   );
-  static const int buildNumber = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 73);
+  static const int buildNumber = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 74);
 
   final Dio dio;
   final CachedSecureStorage storage;
@@ -141,6 +142,40 @@ class ApiClient {
   }
 
   String get currentBaseUrl => dio.options.baseUrl;
+
+  /// Access token that is safe to use outside the Dio interceptor.
+  ///
+  /// Image, PDF and media loaders talk HTTP directly, so they never hit the
+  /// automatic 401 refresh. Refresh proactively when the cached token is
+  /// already expired (or about to expire) so previews stop failing after the
+  /// 15 minute access-token lifetime.
+  Future<String?> validAccessToken({Duration leeway = const Duration(minutes: 2)}) async {
+    final token = await storage.read(key: 'access_token');
+    if (token == null || token.isEmpty) return null;
+    if (!_isTokenExpired(token, leeway)) return token;
+    final refreshed = await _refreshTokensOnce();
+    if (!refreshed) return token;
+    return storage.read(key: 'access_token');
+  }
+
+  static bool _isTokenExpired(String jwt, Duration leeway) {
+    final parts = jwt.split('.');
+    if (parts.length != 3) return false;
+    try {
+      final payload = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+      final exp = payload is Map ? payload['exp'] : null;
+      if (exp is! num) return false;
+      final expiresAt = DateTime.fromMillisecondsSinceEpoch(
+        (exp * 1000).round(),
+        isUtc: true,
+      );
+      return DateTime.now().toUtc().add(leeway).isAfter(expiresAt);
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<void> initCustomUrl() async {
     try {

@@ -6,7 +6,11 @@ const rootDir = path.resolve(__dirname, '..');
 // Load environment variables locally
 require('dotenv').config({ path: path.join(rootDir, '.env') });
 
-const PUBLIC_PORT = parseInt(process.env.PORT || '3000', 10);
+const resolvePort = (value, fallback) => {
+  const parsed = parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+};
+const PUBLIC_PORT = resolvePort(process.env.PORT, 3000);
 const API_PORT = 4000;
 const WEB_PORT = 3001;
 

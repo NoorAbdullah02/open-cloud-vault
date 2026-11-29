@@ -64,7 +64,7 @@ def patch():
         if idx != -1:
             content = content[:idx + len(marker)] + share_filters + content[idx + len(marker):]
 
-    # Patch root build.gradle or build.gradle.kts so subprojects use compileSdkVersion 34
+    # Patch root build.gradle or build.gradle.kts so subprojects use compileSdkVersion 36
     if os.path.exists("android/build.gradle.kts"):
         with open("android/build.gradle.kts", "r", encoding="utf-8") as f:
             gcontent = f.read()
@@ -75,18 +75,18 @@ subprojects {
             if (project.hasProperty("android")) {
                 val androidExt = project.extensions.findByName("android")
                 if (androidExt is com.android.build.gradle.BaseExtension) {
-                    androidExt.compileSdkVersion(34)
+                    androidExt.compileSdkVersion(36)
                 }
             }
         }
     }
 }
 """
-        if "compileSdkVersion(34)" not in gcontent:
+        if "compileSdkVersion(36)" not in gcontent:
             gcontent += "\n" + kts_patch
             with open("android/build.gradle.kts", "w", encoding="utf-8") as f:
                 f.write(gcontent)
-            print("✅ Successfully patched android/build.gradle.kts with subprojects compileSdkVersion(34)!")
+            print("✅ Successfully patched android/build.gradle.kts with subprojects compileSdkVersion(36)!")
 
     if os.path.exists("android/build.gradle"):
         with open("android/build.gradle", "r", encoding="utf-8") as f:
@@ -97,18 +97,18 @@ subprojects {
         afterEvaluate { project ->
             if (project.hasProperty("android")) {
                 project.android {
-                    compileSdkVersion 34
+                    compileSdkVersion 36
                 }
             }
         }
     }
 }
 """
-        if "compileSdkVersion 34" not in gcontent:
+        if "compileSdkVersion 36" not in gcontent:
             gcontent += "\n" + groovy_patch
             with open("android/build.gradle", "w", encoding="utf-8") as f:
                 f.write(gcontent)
-            print("✅ Successfully patched android/build.gradle with subprojects compileSdkVersion 34!")
+            print("✅ Successfully patched android/build.gradle with subprojects compileSdkVersion 36!")
 
     # Validate XML parsing
     try:

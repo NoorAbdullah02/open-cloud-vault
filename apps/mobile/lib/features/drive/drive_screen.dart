@@ -285,7 +285,9 @@ class _DriveScreenState extends ConsumerState<DriveScreen> with WidgetsBindingOb
     _isFetchingDrive = true;
 
     try {
-      _authToken ??= await apiClient.storage.read(key: 'access_token');
+              // Always resolve a fresh token: thumbnails use Image.network (no Dio
+        // interceptor) and used to break once the cached token expired.
+        _authToken = await apiClient.validAccessToken();
       if (!silent) _selectedKeys.clear();
 
       if (_view == 'offline') {
@@ -508,12 +510,15 @@ class _DriveScreenState extends ConsumerState<DriveScreen> with WidgetsBindingOb
         if (!cacheDir.existsSync()) {
           cacheDir.createSync(recursive: true);
         }
-        final savePath = '${cacheDir.path}/${fileId}_$fileName';
+        final savePath = '${cacheDir.path}/${fileId}_${_safeFileName(file)}';
 
+        final offlineToken = await apiClient.validAccessToken();
         await apiClient.dio.download(
           '/drive/files/$fileId/download',
           savePath,
-          options: Options(responseType: ResponseType.stream),
+          options: Options(
+            headers: offlineToken != null ? {'Authorization': 'Bearer $offlineToken'} : null,
+          ),
         );
 
         final entry = {
@@ -2164,9 +2169,8 @@ class _DriveScreenState extends ConsumerState<DriveScreen> with WidgetsBindingOb
 
     final mime = (file['mimeType'] ?? '') as String;
     final ext = (file['extension'] ?? '').toString().toLowerCase();
-    final token = await apiClient.storage.read(key: 'access_token');
+    final token = await apiClient.validAccessToken();
     final authHeaders = token != null ? {'Authorization': 'Bearer $token'} : <String, String>{};
-    final inlineUrl = '${apiClient.currentBaseUrl}/drive/files/${file['id']}/download?inline=true';
 
     // 1. In-App Multi-Image Preview & Swipe Gallery
     if (mime.startsWith('image/')) {
@@ -2316,30 +2320,17 @@ class _DriveScreenState extends ConsumerState<DriveScreen> with WidgetsBindingOb
     }
 
     // 3. In-App PDF Preview
+    // The document is downloaded through the authenticated Dio client first and
+    // then rendered from disk. Rendering straight from a network stream needs
+    // bearer headers + range support, which silently fails on many devices.
     if (mime.contains('pdf') || ext == 'pdf') {
       if (!mounted) return;
       showDialog(
         context: context,
-        builder: (_) => Dialog.fullscreen(
-          backgroundColor: Colors.white,
-          child: Scaffold(
-            backgroundColor: Colors.white,
-            appBar: AppBar(
-              backgroundColor: Colors.white,
-              foregroundColor: const Color(0xFF0F172A),
-              title: Text(file['name'], overflow: TextOverflow.ellipsis),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.download),
-                  onPressed: () => _downloadAndOpen(file),
-                ),
-              ],
-            ),
-            body: SfPdfViewer.network(
-              inlineUrl,
-              headers: authHeaders,
-            ),
-          ),
+        builder: (_) => _MobilePdfViewerDialog(
+          fileName: file['name']?.toString() ?? 'Document.pdf',
+          loadLocalFile: (onProgress) => _downloadToCache(file, onProgress: onProgress),
+          onSaveToDevice: () => _saveFileToDevice(file),
         ),
       );
       return;
@@ -2705,16 +2696,101 @@ class _DriveScreenState extends ConsumerState<DriveScreen> with WidgetsBindingOb
     await _downloadAndOpen(file);
   }
 
+  /// Filesystem-safe, bounded file name so downloads never fail because of
+  /// characters Android/iOS/Windows reject (`/`, `:`, ...) or names that are
+  /// too long for the target filesystem.
+  String _safeFileName(dynamic file) {
+    final raw = (file['name'] ?? 'file').toString();
+    var name = raw.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '_').trim();
+    name = name.replaceAll(RegExp(r'^\.+'), '');
+    if (name.isEmpty || name == '_') {
+      final id = file['id']?.toString() ?? DateTime.now().millisecondsSinceEpoch.toString();
+      name = 'file_$id';
+    }
+    if (name.length > 120) {
+      final dot = name.lastIndexOf('.');
+      final ext = dot > 0 && name.length - dot <= 12 ? name.substring(dot) : '';
+      name = '${name.substring(0, 120 - ext.length)}$ext';
+    }
+    return name;
+  }
+
+  /// Downloads a file through the authenticated Dio client (so expired tokens
+  /// are refreshed automatically) into the app cache and verifies the result.
+  Future<File> _downloadToCache(dynamic file, {ProgressCallback? onProgress}) async {
+    final fileId = file['id']?.toString() ?? '';
+    if (fileId.isEmpty) {
+      throw Exception('This file has no id and cannot be downloaded');
+    }
+
+    final tempDir = await getTemporaryDirectory();
+    final cacheDir = Directory('${tempDir.path}/noor_downloads');
+    if (!cacheDir.existsSync()) cacheDir.createSync(recursive: true);
+
+    final fileName = _safeFileName(file);
+    final local = File('${cacheDir.path}/${fileId}_$fileName');
+    final expectedSize = int.tryParse('${file['sizeBytes'] ?? ''}') ?? 0;
+
+    if (local.existsSync() &&
+        local.lengthSync() > 0 &&
+        (expectedSize <= 0 || local.lengthSync() == expectedSize)) {
+      return local;
+    }
+
+    final token = await apiClient.validAccessToken();
+    await apiClient.dio.download(
+      '/drive/files/$fileId/download',
+      local.path,
+      options: Options(
+        headers: token != null ? {'Authorization': 'Bearer $token'} : null,
+      ),
+      onReceiveProgress: onProgress,
+    );
+
+    if (!local.existsSync() || local.lengthSync() == 0) {
+      throw Exception('Server returned an empty file');
+    }
+    return local;
+  }
+
+  String _describeDownloadError(Object error) {
+    if (error is DioException) {
+      final status = error.response?.statusCode;
+      final data = error.response?.data;
+      final serverMessage = data is Map ? (data['message'] ?? '').toString().trim() : '';
+      if (status == 401) return 'Session expired — please sign in again.';
+      if (status == 403) return 'You are not allowed to download this file.';
+      if (status == 404) return 'File not found in your vault.';
+      if (status == 416) return 'The server could not serve this file.';
+      if (status != null) {
+        return serverMessage.isNotEmpty ? 'Server error $status: $serverMessage' : 'Server error $status';
+      }
+      if (error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.sendTimeout ||
+          error.type == DioExceptionType.receiveTimeout) {
+        return 'Connection timed out. Please retry.';
+      }
+      if (error.type == DioExceptionType.connectionError) {
+        return 'Cannot reach the NOOR DRIVE server. Check your internet connection.';
+      }
+      return error.message ?? 'Network error';
+    }
+    return error.toString();
+  }
+
   Future<void> _downloadAndOpen(dynamic file) async {
+    final fileName = _safeFileName(file);
     try {
-      _showSnack('Downloading ${file['name']}...');
-      final dir = await getTemporaryDirectory();
-      final savePath = '${dir.path}/${file['name']}';
-      await apiClient.dio.download('/drive/files/${file['id']}/download', savePath);
+      _showSnack('Downloading "$fileName"...');
+      final local = await _downloadToCache(file);
       final mime = (file['mimeType'] ?? '').toString();
-      await OpenFilex.open(savePath, type: mime.isNotEmpty ? mime : null);
+      final result = await OpenFilex.open(local.path, type: mime.isNotEmpty ? mime : null);
+      if (result.type == ResultType.done) return;
+      // No installed app can handle this type — hand the already downloaded
+      // file to the system share sheet instead of failing silently.
+      await Share.shareXFiles([XFile(local.path)], subject: fileName, text: fileName);
     } catch (e) {
-      _showSnack('Download failed: $e', isError: true);
+      _showSnack('Download failed: ${_describeDownloadError(e)}', isError: true);
     }
   }
 
@@ -2744,16 +2820,8 @@ class _DriveScreenState extends ConsumerState<DriveScreen> with WidgetsBindingOb
     }
     try {
       _showSnack('Preparing "${file['name']}" for printing...');
-      final dir = await getTemporaryDirectory();
-      final savePath = '${dir.path}/${file['name']}';
-      final token = await apiClient.storage.read(key: 'access_token');
-      await apiClient.dio.download(
-        '/drive/files/${file['id']}/download',
-        savePath,
-        options: Options(
-          headers: token != null ? {'Authorization': 'Bearer $token'} : null,
-        ),
-      );
+      final local = await _downloadToCache(file);
+      final savePath = local.path;
       await Share.shareXFiles(
         [XFile(savePath)],
         subject: 'Print: ${file['name']}',
@@ -2765,42 +2833,60 @@ class _DriveScreenState extends ConsumerState<DriveScreen> with WidgetsBindingOb
   }
 
   Future<void> _saveFileToDevice(dynamic file) async {
+    final fileName = _safeFileName(file);
     try {
-      _showSnack('Starting download for "${file['name']}"...');
+      _showSnack('Downloading "$fileName"...');
+      final local = await _downloadToCache(file);
+      final size = local.lengthSync();
+
+      // Android/iOS: save through the system file picker so the file really
+      // lands in Downloads / Files / SD card instead of an app-private folder
+      // the user can never find.
+      if ((Platform.isAndroid || Platform.isIOS) && size <= 150 * 1024 * 1024) {
+        final savedPath = await FilePicker.platform.saveFile(
+          dialogTitle: 'Save "$fileName"',
+          fileName: fileName,
+          bytes: await local.readAsBytes(),
+        );
+        if (savedPath != null) {
+          _showSnack('Saved "$fileName" to your device');
+        } else {
+          _showSnack('Save cancelled');
+        }
+        return;
+      }
+
       Directory? targetDir;
       try {
         targetDir = await getDownloadsDirectory();
       } catch (_) {}
       targetDir ??= await getApplicationDocumentsDirectory();
 
-      final savePath = '${targetDir.path}/${file['name']}';
-      final token = await apiClient.storage.read(key: 'access_token');
-      await apiClient.dio.download(
-        '/drive/files/${file['id']}/download',
-        savePath,
-        options: Options(
-          headers: token != null ? {'Authorization': 'Bearer $token'} : null,
-        ),
-      );
-      _showSnack('Downloaded "${file['name']}"');
+      final destination = File('${targetDir.path}/$fileName');
+      await local.copy(destination.path);
+      _showSnack('Downloaded "$fileName"');
 
-      // Open native save/share sheet so user can choose external SSD, SD card, files, or apps
+      // Open native save/share sheet so user can choose external SSD, SD card,
+      // files, or another app.
       await Share.shareXFiles(
-        [XFile(savePath)],
-        subject: file['name'].toString(),
-        text: 'Save or transfer ${file['name']}',
+        [XFile(destination.path)],
+        subject: fileName,
+        text: 'Save or transfer $fileName',
       );
     } catch (e) {
-      _showSnack('Download failed: $e', isError: true);
+      _showSnack('Download failed: ${_describeDownloadError(e)}', isError: true);
     }
   }
 
   Future<void> _downloadFolderZip(dynamic folder) async {
+    final folderName = _safeFileName({'name': '${folder['name']}.zip', 'id': folder['id']});
     try {
-      _showSnack('Preparing "${folder['name']}.zip"...');
-      final dir = await getTemporaryDirectory();
-      final savePath = '${dir.path}/${folder['name']}.zip';
-      final token = await apiClient.storage.read(key: 'access_token');
+      _showSnack('Preparing "$folderName"...');
+      final tempDir = await getTemporaryDirectory();
+      final cacheDir = Directory('${tempDir.path}/noor_downloads');
+      if (!cacheDir.existsSync()) cacheDir.createSync(recursive: true);
+      final savePath = '${cacheDir.path}/${folder['id']}_$folderName';
+      final token = await apiClient.validAccessToken();
       await apiClient.dio.download(
         '/drive/folders/${folder['id']}/download',
         savePath,
@@ -2808,10 +2894,17 @@ class _DriveScreenState extends ConsumerState<DriveScreen> with WidgetsBindingOb
           headers: token != null ? {'Authorization': 'Bearer $token'} : null,
         ),
       );
-      _showSnack('Downloaded "${folder['name']}.zip"');
-      await OpenFilex.open(savePath, type: 'application/zip');
+      final downloaded = File(savePath);
+      if (!downloaded.existsSync() || downloaded.lengthSync() == 0) {
+        throw Exception('Server returned an empty archive');
+      }
+      _showSnack('Downloaded "$folderName"');
+      final result = await OpenFilex.open(savePath, type: 'application/zip');
+      if (result.type != ResultType.done) {
+        await Share.shareXFiles([XFile(savePath)], subject: folderName, text: folderName);
+      }
     } catch (e) {
-      _showSnack('Folder download failed: $e', isError: true);
+      _showSnack('Folder download failed: ${_describeDownloadError(e)}', isError: true);
     }
   }
 
@@ -6063,6 +6156,151 @@ class _MobileVideoPlayerDialogState extends State<_MobileVideoPlayerDialog> {
                     ),
                   ),
       ),
+    );
+  }
+}
+
+/// PDF preview that downloads the document through the authenticated Dio client
+/// and then renders it from disk. This avoids the fragile network-stream path
+/// (bearer headers + HTTP range requests) that made PDFs fail to open on phones.
+class _MobilePdfViewerDialog extends StatefulWidget {
+  final String fileName;
+  final Future<File> Function(ProgressCallback onProgress) loadLocalFile;
+  final VoidCallback onSaveToDevice;
+
+  const _MobilePdfViewerDialog({
+    required this.fileName,
+    required this.loadLocalFile,
+    required this.onSaveToDevice,
+  });
+
+  @override
+  State<_MobilePdfViewerDialog> createState() => _MobilePdfViewerDialogState();
+}
+
+class _MobilePdfViewerDialogState extends State<_MobilePdfViewerDialog> {
+  File? _localFile;
+  String? _error;
+  double _progress = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _prepare();
+  }
+
+  Future<void> _prepare() async {
+    setState(() {
+      _localFile = null;
+      _error = null;
+      _progress = 0;
+    });
+    try {
+      final local = await widget.loadLocalFile((received, total) {
+        if (!mounted || total <= 0) return;
+        final value = (received / total).clamp(0.0, 1.0);
+        if ((value - _progress).abs() < 0.02 && value < 1) return;
+        setState(() => _progress = value);
+      });
+      if (!mounted) return;
+      setState(() => _localFile = local);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog.fullscreen(
+      backgroundColor: Colors.white,
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          foregroundColor: const Color(0xFF0F172A),
+          title: Text(widget.fileName, overflow: TextOverflow.ellipsis),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.download),
+              tooltip: 'Save to device',
+              onPressed: widget.onSaveToDevice,
+            ),
+          ],
+        ),
+        body: _buildBody(),
+      ),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.picture_as_pdf_outlined, size: 52, color: Color(0xFFE11D48)),
+              const SizedBox(height: 14),
+              const Text(
+                'Could not open this PDF',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                textAlign: TextAlign.center,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+              ),
+              const SizedBox(height: 20),
+              ElevatedButton.icon(
+                onPressed: _prepare,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+              ),
+              TextButton(
+                onPressed: widget.onSaveToDevice,
+                child: const Text('Download instead'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_localFile == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 170,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(value: _progress > 0 ? _progress : null),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              _progress > 0
+                  ? 'Downloading PDF ${(_progress * 100).round()}%'
+                  : 'Preparing document…',
+              style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return SfPdfViewer.file(
+      _localFile!,
+      onDocumentLoadFailed: (details) {
+        if (!mounted) return;
+        setState(() => _error = details.description);
+      },
     );
   }
 }
