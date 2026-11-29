@@ -3,16 +3,15 @@
 <div align="center">
 
 [![Live Web App](https://img.shields.io/badge/Live%20Web%20App-drive.noor.is--a.dev-4F46E5?style=for-the-badge&logo=cloudflare&logoColor=white)](https://drive.noor.is-a.dev)
-[![Release v1.0.74](https://img.shields.io/badge/Release-v1.0.74-7C3AED?style=for-the-badge&logo=github&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
+[![Release](https://img.shields.io/github/v/release/NoorAbdullah02/open-cloud-vault?style=for-the-badge&label=Release&logo=github&logoColor=white&color=7C3AED)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
 [![Windows App](https://img.shields.io/badge/Windows-Setup%20%26%20Portable-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
 [![macOS App](https://img.shields.io/badge/macOS-Universal%20DMG-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
 [![Ubuntu Linux](https://img.shields.io/badge/Ubuntu%20Linux-.deb%20%26%20.tar.gz-E95420?style=for-the-badge&logo=ubuntu&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
-[![Android APK](https://img.shields.io/badge/Android%20APK-Build%2074-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/NoorAbdullah02/open-cloud-vault/releases/latest)
+[![Build Android APK](https://github.com/NoorAbdullah02/open-cloud-vault/actions/workflows/build-android-apk.yml/badge.svg?branch=master)](https://github.com/NoorAbdullah02/open-cloud-vault/actions/workflows/build-android-apk.yml)
 [![Zero-Install WebDAV](https://img.shields.io/badge/Zero--Install-WebDAV%20Mount-10B981?style=for-the-badge&logo=networkwired&logoColor=white)](https://drive.noor.is-a.dev)
 
 <br/>
 
-[![Build Android APK](https://github.com/NoorAbdullah02/open-cloud-vault/actions/workflows/build-android-apk.yml/badge.svg)](https://github.com/NoorAbdullah02/open-cloud-vault/actions/workflows/build-android-apk.yml)
 [![Build Desktop Apps](https://github.com/NoorAbdullah02/open-cloud-vault/actions/workflows/build-desktop-apps.yml/badge.svg)](https://github.com/NoorAbdullah02/open-cloud-vault/actions/workflows/build-desktop-apps.yml)
 [![Build iOS IPA](https://github.com/NoorAbdullah02/open-cloud-vault/actions/workflows/build-ios-ipa.yml/badge.svg)](https://github.com/NoorAbdullah02/open-cloud-vault/actions/workflows/build-ios-ipa.yml)
 [![Next.js 15](https://img.shields.io/badge/Next.js-15.5-black?logo=next.js)](https://nextjs.org/)
