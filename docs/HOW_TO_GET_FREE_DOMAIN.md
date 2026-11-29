@@ -82,8 +82,8 @@
 ```json
 {
   "owner": {
-    "username": "YourGitHubUsername",
-    "email": "your-email@gmail.com"
+    "username": "NoorAbdullah02",
+    "email": "sheikhnoorabdullah02@gmail.com"
   },
   "records": {
     "CNAME": "your-app-name.onrender.com"
@@ -183,8 +183,8 @@ PR মার্জ হয়ে যাওয়ার পর আপনার হোস
 ```json
 {
   "owner": {
-    "username": "YourGitHubUsername",
-    "email": "your-email@gmail.com"
+    "username": "NoorAbdullah02",
+    "email": "sheikhnoorabdullah02@gmail.com"
   },
   "records": {
     "CNAME": "your-cloud-project.onrender.com"

@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "noor_drive_app" "\0"
+            VALUE "CompanyName", "Sheikh Noor Abdullah" "\0"
+            VALUE "FileDescription", "NOOR DRIVE" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "noor_drive_app" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.example. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Sheikh Noor Abdullah. All rights reserved." "\0"
             VALUE "OriginalFilename", "noor_drive_app.exe" "\0"
-            VALUE "ProductName", "noor_drive_app" "\0"
+            VALUE "ProductName", "NOOR DRIVE" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

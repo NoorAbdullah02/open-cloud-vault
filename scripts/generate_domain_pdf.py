@@ -222,8 +222,8 @@ def build_pdf(filename="docs/HOW_TO_GET_FREE_DOMAIN.pdf"):
     # Code snippet box
     code_text = """{
   "owner": {
-    "username": "YourGitHubUsername",
-    "email": "your-email@gmail.com"
+    "username": "NoorAbdullah02",
+    "email": "sheikhnoorabdullah02@gmail.com"
   },
   "records": {
     "CNAME": "your-app.onrender.com"
