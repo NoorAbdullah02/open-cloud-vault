@@ -26,3 +26,9 @@ obscura serve --port 9222 --stealth
 ```
 
 Keep screenshots in the system temp folder, not in the repo.
+
+## Commit attribution
+
+Only the repository owner (Sheikh Noor Abdullah) appears as author or co-author.
+Never add "Generated with ..." footers or `Co-Authored-By` trailers for tools,
+agents or bots.
