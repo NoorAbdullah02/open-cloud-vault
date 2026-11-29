@@ -2,11 +2,6 @@ name: Build Multi-Platform Desktop & Mobile Apps
 
 on:
   workflow_dispatch:
-    inputs:
-      tag_name:
-        description: 'Target Release Tag Name (e.g. v1.0.74)'
-        required: false
-        default: 'v1.0.74'
   release:
     types: [published]
   push:
@@ -24,6 +19,16 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Resolve version from pubspec.yaml
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT=$(node scripts/app-version.mjs --sync-generated)
+          eval "$OUT" # version, build, tag
+          printf '%s\n' "$OUT" >> "$GITHUB_OUTPUT"
+          echo "Building $tag (build $build)"
+
       - name: Install Linux Build Dependencies
         run: |
           sudo apt-get update -y
@@ -38,25 +43,18 @@ jobs:
       - name: Build Flutter Linux Release
         working-directory: apps/mobile
         run: |
-          TARGET_TAG="${{ github.event.inputs.tag_name || github.event.release.tag_name || github.ref_name }}"
-          [ -z "$TARGET_TAG" ] && TARGET_TAG="v1.0.74"
-          BUILD_NUM=$(echo "$TARGET_TAG" | sed -n 's/.*v1\.0\.\([0-9]*\).*/\1/p')
-          [ -z "$BUILD_NUM" ] && BUILD_NUM="74"
-          VERSION="${TARGET_TAG#v}"
-          if ! [[ "$VERSION" =~ ^[0-9] ]]; then
-            VERSION="1.0.74"
-          fi
           flutter pub get
-          flutter build linux --release --build-name=$VERSION --build-number=$BUILD_NUM --dart-define=API_URL=https://drive.noor.is-a.dev/api --dart-define=APP_BUILD_NUMBER=$BUILD_NUM
+          flutter build linux --release \
+            --build-name=${{ steps.version.outputs.version }} \
+            --build-number=${{ steps.version.outputs.build }} \
+            --dart-define=API_URL=https://drive.noor.is-a.dev/api \
+            --dart-define=APP_BUILD_NUMBER=${{ steps.version.outputs.build }}
 
       - name: Package Linux .deb and .tar.gz
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          TARGET_TAG="${{ github.event.inputs.tag_name || github.event.release.tag_name || github.ref_name }}"
-          [ -z "$TARGET_TAG" ] && TARGET_TAG="v1.0.74"
-          VERSION="${TARGET_TAG#v}"
-          if ! [[ "$VERSION" =~ ^[0-9] ]]; then
-            VERSION="1.0.74"
-          fi
+          set -euo pipefail
 
           RELEASE_DIR="apps/mobile/build/linux/x64/release/bundle"
           DEB_DIR="deb_package/noor-drive_${VERSION}_amd64"
@@ -124,23 +122,10 @@ jobs:
           dpkg-deb --build "deb_package/noor-drive_${VERSION}_amd64" "$GITHUB_WORKSPACE/noor-drive-linux.deb"
           tar -czvf "$GITHUB_WORKSPACE/noor-drive-linux.tar.gz" -C "${RELEASE_DIR}" .
 
-      - name: Determine Target Release Tag
-        id: get_tag
-        shell: bash
-        run: |
-          TAG="${{ github.event.inputs.tag_name || github.event.release.tag_name || github.ref_name }}"
-          if [ -z "$TAG" ] || [ "$TAG" = "master" ]; then
-            TAG=$(gh release view --json tagName -q .tagName 2>/dev/null || echo "v1.0.74")
-          fi
-          [ -z "$TAG" ] && TAG="v1.0.74"
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Upload Linux Assets to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.get_tag.outputs.tag }}
+          tag_name: ${{ steps.version.outputs.tag }}
           files: |
             noor-drive-linux.deb
             noor-drive-linux.tar.gz
@@ -151,6 +136,16 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Resolve version from pubspec.yaml
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT=$(node scripts/app-version.mjs --sync-generated)
+          eval "$OUT" # version, build, tag
+          printf '%s\n' "$OUT" >> "$GITHUB_OUTPUT"
+          echo "Building $tag (build $build)"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -166,41 +161,27 @@ jobs:
       - name: Build Windows Release
         working-directory: apps/mobile
         shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          APP_BUILD: ${{ steps.version.outputs.build }}
         run: |
           $env:CL = "/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
-          $TargetTag = "${{ github.event.inputs.tag_name || github.event.release.tag_name || github.ref_name }}"
-          if (-not $TargetTag) { $TargetTag = "v1.0.74" }
-          $BuildNum = 71
-          if ($TargetTag -match 'v1\.0\.(\d+)') { $BuildNum = $matches[1] }
-          $Version = $TargetTag.TrimStart('v')
-          if ($Version -notmatch '^\d') { $Version = "1.0.74" }
           flutter pub get
-          flutter build windows --release --build-name=$Version --build-number=$BuildNum --dart-define=API_URL=https://drive.noor.is-a.dev/api --dart-define=APP_BUILD_NUMBER=$BuildNum
+          flutter build windows --release --build-name=$env:APP_VERSION --build-number=$env:APP_BUILD --dart-define=API_URL=https://drive.noor.is-a.dev/api --dart-define=APP_BUILD_NUMBER=$env:APP_BUILD
 
       - name: Package Windows Bundle & Installer
         shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ReleaseDir = "apps/mobile/build/windows/x64/runner/Release"
           Compress-Archive -Path "$ReleaseDir\*" -DestinationPath "$env:GITHUB_WORKSPACE\NoorDrive-Windows-Portable.zip" -Force
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" scripts/desktop/windows-installer.iss
-
-      - name: Determine Target Release Tag
-        id: get_tag
-        shell: bash
-        run: |
-          TAG="${{ github.event.inputs.tag_name || github.event.release.tag_name || github.ref_name }}"
-          if [ -z "$TAG" ] || [ "$TAG" = "master" ]; then
-            TAG=$(gh release view --json tagName -q .tagName 2>/dev/null || echo "v1.0.74")
-          fi
-          [ -z "$TAG" ] && TAG="v1.0.74"
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:APP_VERSION" scripts/desktop/windows-installer.iss
 
       - name: Upload Windows Assets to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.get_tag.outputs.tag }}
+          tag_name: ${{ steps.version.outputs.tag }}
           files: |
             NoorDrive-Setup.exe
             NoorDrive-Windows-Portable.zip
@@ -212,6 +193,16 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Resolve version from pubspec.yaml
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT=$(node scripts/app-version.mjs --sync-generated)
+          eval "$OUT" # version, build, tag
+          printf '%s\n' "$OUT" >> "$GITHUB_OUTPUT"
+          echo "Building $tag (build $build)"
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -221,16 +212,12 @@ jobs:
       - name: Build macOS Release
         working-directory: apps/mobile
         run: |
-          TARGET_TAG="${{ github.event.inputs.tag_name || github.event.release.tag_name || github.ref_name }}"
-          [ -z "$TARGET_TAG" ] && TARGET_TAG="v1.0.74"
-          BUILD_NUM=$(echo "$TARGET_TAG" | sed -n 's/.*v1\.0\.\([0-9]*\).*/\1/p')
-          [ -z "$BUILD_NUM" ] && BUILD_NUM="74"
-          VERSION="${TARGET_TAG#v}"
-          if ! [[ "$VERSION" =~ ^[0-9] ]]; then
-            VERSION="1.0.74"
-          fi
           flutter pub get
-          flutter build macos --release --build-name=$VERSION --build-number=$BUILD_NUM --dart-define=API_URL=https://drive.noor.is-a.dev/api --dart-define=APP_BUILD_NUMBER=$BUILD_NUM
+          flutter build macos --release \
+            --build-name=${{ steps.version.outputs.version }} \
+            --build-number=${{ steps.version.outputs.build }} \
+            --dart-define=API_URL=https://drive.noor.is-a.dev/api \
+            --dart-define=APP_BUILD_NUMBER=${{ steps.version.outputs.build }}
 
       - name: Package Native macOS .dmg & .zip
         run: |
@@ -240,23 +227,10 @@ jobs:
           hdiutil create -volname "NOOR DRIVE" -srcfolder "$APP_NAME" -ov -format UDZO "$GITHUB_WORKSPACE/NoorDrive.dmg"
           zip -r -y "$GITHUB_WORKSPACE/NoorDrive-macOS.zip" "$APP_NAME"
 
-      - name: Determine Target Release Tag
-        id: get_tag
-        shell: bash
-        run: |
-          TAG="${{ github.event.inputs.tag_name || github.event.release.tag_name || github.ref_name }}"
-          if [ -z "$TAG" ] || [ "$TAG" = "master" ]; then
-            TAG=$(gh release view --json tagName -q .tagName 2>/dev/null || echo "v1.0.74")
-          fi
-          [ -z "$TAG" ] && TAG="v1.0.74"
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Upload macOS Assets to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.get_tag.outputs.tag }}
+          tag_name: ${{ steps.version.outputs.tag }}
           files: |
             NoorDrive.dmg
             NoorDrive-macOS.zip

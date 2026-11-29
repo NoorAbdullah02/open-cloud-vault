@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'app_version.generated.dart';
+
 /// In-memory cached secure storage wrapper to prevent DBus IPC lockups on Linux
 /// and eliminate redundant disk/keyring queries on desktop and mobile.
 class CachedSecureStorage {
@@ -54,7 +56,11 @@ class ApiClient {
     'API_URL',
     defaultValue: 'https://drive.noor.is-a.dev/api',
   );
-  static const int buildNumber = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 74);
+  /// Build number of this binary. CI always passes `--dart-define` with
+  /// `APP_BUILD_NUMBER` taken from pubspec.yaml; the fallback is the generated
+  /// constant so local builds still match the same source of truth.
+  static const int buildNumber =
+      int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: appBuildNumber);
 
   final Dio dio;
   final CachedSecureStorage storage;
