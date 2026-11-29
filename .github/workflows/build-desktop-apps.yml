@@ -122,6 +122,40 @@ jobs:
           dpkg-deb --build "deb_package/noor-drive_${VERSION}_amd64" "$GITHUB_WORKSPACE/noor-drive-linux.deb"
           tar -czvf "$GITHUB_WORKSPACE/noor-drive-linux.tar.gz" -C "${RELEASE_DIR}" .
 
+      - name: Verify .deb metadata matches pubspec.yaml
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          DEB="$GITHUB_WORKSPACE/noor-drive-linux.deb"
+          PKG=$(dpkg-deb -f "$DEB" Package)
+          VER=$(dpkg-deb -f "$DEB" Version)
+          MNT=$(dpkg-deb -f "$DEB" Maintainer)
+          echo ".deb: package=$PKG version=$VER maintainer=$MNT (pubspec $VERSION)"
+
+          if [ "$VER" != "$VERSION" ]; then
+            echo "::error::.deb Version $VER does not match pubspec.yaml $VERSION"
+            exit 1
+          fi
+          case "$MNT" in
+            *@example.com*|*@example.org*)
+              echo "::error::.deb Maintainer still uses a placeholder address: $MNT"
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "### .deb metadata check"
+            echo ""
+            echo "| field | .deb | pubspec.yaml |"
+            echo "| --- | --- | --- |"
+            echo "| Version | \`$VER\` | \`$VERSION\` |"
+            echo "| Maintainer | \`$MNT\` | - |"
+            echo ""
+            echo "match: yes"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload Linux Assets to Release
         uses: softprops/action-gh-release@v2
         with:

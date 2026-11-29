@@ -97,6 +97,47 @@ jobs:
             --dart-define=APP_BUILD_NUMBER=${{ steps.version.outputs.build }}
           cp build/app/outputs/flutter-apk/app-release.apk noor-drive.apk
 
+      - name: Verify built APK matches pubspec.yaml
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
+        run: |
+          set -euo pipefail
+
+          AAPT2=""
+          for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+            [ -n "$root" ] && [ -d "$root/build-tools" ] || continue
+            cand=$(ls -d "$root"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+            if [ -n "$cand" ] && [ -x "$cand/aapt2" ]; then AAPT2="$cand/aapt2"; break; fi
+          done
+          [ -n "$AAPT2" ] || AAPT2=$(command -v aapt2 || true)
+          if [ -z "$AAPT2" ]; then
+            echo "::error::aapt2 not found, cannot verify the APK version metadata"
+            exit 1
+          fi
+
+          APK=apps/mobile/noor-drive.apk
+          BADGING=$("$AAPT2" dump badging "$APK")
+          CODE=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          NAME=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)
+          echo "APK $APK: versionCode=$CODE versionName=$NAME (pubspec $BUILD / $VERSION)"
+
+          if [ "$CODE" != "$BUILD" ] || [ "$NAME" != "$VERSION" ]; then
+            echo "::error::APK carries versionCode=$CODE versionName=$NAME but pubspec.yaml says $BUILD / $VERSION"
+            exit 1
+          fi
+
+          {
+            echo "### APK version check"
+            echo ""
+            echo "| field | APK | pubspec.yaml |"
+            echo "| --- | --- | --- |"
+            echo "| versionCode | \`$CODE\` | \`$BUILD\` |"
+            echo "| versionName | \`$NAME\` | \`$VERSION\` |"
+            echo ""
+            echo "match: yes"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
