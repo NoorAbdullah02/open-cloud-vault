@@ -24,6 +24,7 @@ export default function DocxViewer({
   const [mode, setMode] = useState<'docx' | 'google'>('docx');
   const [googleLoading, setGoogleLoading] = useState(true);
   const [googleError, setGoogleError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Google Docs Viewer URL
   const googleViewerUrl = (() => {
@@ -46,7 +47,19 @@ export default function DocxViewer({
 
       try {
         const res = await fetch(url);
-        if (!res.ok) throw new Error('Failed to load Word document');
+        if (!res.ok) {
+          // Surface the API's reason (e.g. the storage vault being unavailable)
+          // instead of a generic failure that hides what actually broke.
+          let reason = `Failed to load Word document (HTTP ${res.status})`;
+          try {
+            const payload = await res.json();
+            const message = Array.isArray(payload?.message) ? payload.message.join(', ') : payload?.message;
+            if (message) reason = message;
+          } catch {
+            // Non-JSON error body: keep the status based message.
+          }
+          throw new Error(reason);
+        }
         const arrayBuffer = await res.arrayBuffer();
         if (cancelled) return;
 
@@ -91,7 +104,7 @@ export default function DocxViewer({
 
     loadDocx();
     return () => { cancelled = true; };
-  }, [url, mode]);
+  }, [url, mode, reloadKey]);
 
   return (
     <div className="w-full h-full flex flex-col bg-slate-950 overflow-hidden">
@@ -211,6 +224,12 @@ export default function DocxViewer({
               <p className="text-white font-semibold">Preview failed</p>
               <p className="text-slate-400 text-xs">{error}</p>
               <div className="flex gap-3 justify-center">
+                <button
+                  onClick={() => setReloadKey((key) => key + 1)}
+                  className="px-4 py-2 rounded-xl bg-white/10 text-white text-xs font-semibold"
+                >
+                  Retry
+                </button>
                 <button
                   onClick={() => { setMode('google'); setGoogleLoading(true); setGoogleError(false); }}
                   className="px-4 py-2 rounded-xl bg-blue-500 text-white text-xs font-semibold"
