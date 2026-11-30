@@ -24,6 +24,27 @@ import { CurrentUser, AuthUser } from '../common/decorators/current-user.decorat
 import { DriveService } from './drive.service';
 import { CleanupService } from './cleanup.service';
 
+// A storage stream can fail after the response object is prepared (expired
+// Telegram file reference, lost connection). Without this the request died as an
+// opaque 500; answer with the upstream code while the headers are still unsent.
+function failStream(res: Response, err: unknown): void {
+  const anyErr = err as { errorMessage?: string; message?: string };
+  const code = String(anyErr?.errorMessage || anyErr?.message || err || 'stream failed')
+    .split('\n')[0]
+    .slice(0, 140);
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  res.removeHeader('Content-Range');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.status(503).json({
+    statusCode: 503,
+    error: 'Service Unavailable',
+    message: `The stored file could not be read (${code}).`,
+  });
+}
+
 function getAccurateMimeType(ext: string, fallbackMime?: string): string {
   const cleanExt = (ext || '').toLowerCase().replace(/^\./, '');
   const mimeMap: Record<string, string> = {
@@ -233,6 +254,7 @@ export class DriveController {
       }
 
       const rangeStream = await this.driveService.getFileStream(file.storageObjectId, { start, end });
+      rangeStream.on('error', (err: any) => failStream(res, err));
       req.on('close', () => {
         if (!res.writableEnded) {
           (rangeStream as any).destroy?.();
@@ -247,6 +269,7 @@ export class DriveController {
       res.setHeader('Cache-Control', 'private, max-age=3600');
     }
     const fullStream = await this.driveService.getFileStream(file.storageObjectId);
+    fullStream.on('error', (err: any) => failStream(res, err));
     req.on('close', () => {
       if (!res.writableEnded) {
         (fullStream as any).destroy?.();
