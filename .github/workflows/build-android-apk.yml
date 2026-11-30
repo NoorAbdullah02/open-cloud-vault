@@ -52,6 +52,33 @@ jobs:
           fi
           echo "published_max=$PUBLISHED_MAX" >> "$GITHUB_OUTPUT"
 
+          # A tag is immutable, so a release cannot be rebuilt from a later
+          # commit: publishing this build under an existing tag would attach
+          # assets built from a different commit. Publish only when the tag is
+          # new or already points at this commit, and verify the tag again right
+          # after publishing.
+          TAG_TYPE=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" -q .object.type 2>/dev/null || true)
+          case "$TAG_TYPE" in
+            commit|tag) ;;
+            *) TAG_TYPE="" ;;
+          esac
+          TAG_COMMIT=""
+          if [ "$TAG_TYPE" = "commit" ]; then
+            TAG_COMMIT=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" -q .object.sha)
+          elif [ "$TAG_TYPE" = "tag" ]; then
+            TAG_OBJECT=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" -q .object.sha)
+            TAG_COMMIT=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$TAG_OBJECT" -q .object.sha)
+          fi
+
+          if [ -n "$TAG_COMMIT" ] && [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+            PUBLISH=false
+            echo "::notice::Release $tag already points at $TAG_COMMIT, not at $GITHUB_SHA. The version was not bumped, so this run only builds and verifies the artifacts and leaves the published release untouched."
+          else
+            PUBLISH=true
+          fi
+          echo "tag_commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
           {
             echo "### Android release"
             echo ""
@@ -60,9 +87,11 @@ jobs:
             echo "| release tag | \`$tag\` |"
             echo "| build number | \`$build\` |"
             echo "| highest published build | \`$PUBLISHED_MAX\` |"
+            echo "| tag currently points at | \`${TAG_COMMIT:-<tag does not exist yet>}\` |"
+            echo "| publish release | \`${PUBLISH:=true}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "Resolved $tag (build $build), highest published build $PUBLISHED_MAX"
+          echo "Resolved $tag (build $build), highest published build $PUBLISHED_MAX, publish=$PUBLISH, tag commit ${TAG_COMMIT:-<none>}"
 
       - uses: actions/setup-java@v4
         with:
@@ -145,12 +174,50 @@ jobs:
           path: apps/mobile/noor-drive.apk
 
       - name: Publish GitHub Release
+        if: steps.version.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: NOOR DRIVE Android ${{ steps.version.outputs.tag }}
           files: apps/mobile/noor-drive.apk
           make_latest: true
+
+      - name: Verify release tag points at the built commit
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          TAG_TYPE=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" -q .object.type)
+          TAG_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" -q .object.sha)
+          if [ "$TAG_TYPE" = "tag" ]; then
+            TAG_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$TAG_SHA" -q .object.sha)
+          elif [ "$TAG_TYPE" != "commit" ]; then
+            echo "::error::$TAG resolves to a $TAG_TYPE, not a commit"
+            exit 1
+          fi
+          REL=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft -q '"\(.tagName) draft=\(.isDraft)"')
+          echo "tag $TAG ($TAG_TYPE) -> commit $TAG_SHA | built commit $GITHUB_SHA | release $REL"
+
+          if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+            echo "::error::tag $TAG points at $TAG_SHA but this build is from $GITHUB_SHA, so the published release is not the code that was built"
+            exit 1
+          fi
+
+          {
+            echo "### Release tag check"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| tag | \`$TAG\` (\`$TAG_TYPE\`) |"
+            echo "| tag commit | \`$TAG_SHA\` |"
+            echo "| built commit | \`$GITHUB_SHA\` |"
+            echo "| release | \`$REL\` |"
+            echo ""
+            echo "match: yes"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Trigger Desktop Builds for this Release
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')

@@ -212,6 +212,47 @@ jobs:
           Compress-Archive -Path "$ReleaseDir\*" -DestinationPath "$env:GITHUB_WORKSPACE\NoorDrive-Windows-Portable.zip" -Force
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:APP_VERSION" scripts/desktop/windows-installer.iss
 
+      - name: Verify Setup.exe version matches pubspec.yaml
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          APP_BUILD: ${{ steps.version.outputs.build }}
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE "NoorDrive-Setup.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Host "::error::Setup.exe was not produced"
+            exit 1
+          }
+          $vi = (Get-Item $exe).VersionInfo
+          $prod = $vi.ProductVersion
+          $file = $vi.FileVersion
+          function Normalize($v) { if ([string]::IsNullOrWhiteSpace($v)) { return "" } ; return ($v.Trim() -replace '(\.0)+$', '') }
+          $prodNorm = Normalize($prod)
+          $fileNorm = Normalize($file)
+          Write-Host "Setup.exe: FileVersion=$file ProductVersion=$prod (pubspec $env:APP_VERSION+$env:APP_BUILD)"
+
+          $failed = $false
+          if ($prodNorm -ne $env:APP_VERSION) {
+            Write-Host "::error::Setup.exe ProductVersion is $prod but pubspec.yaml says $env:APP_VERSION"
+            $failed = $true
+          }
+          if ($fileNorm -ne "" -and $fileNorm -ne $env:APP_VERSION) {
+            Write-Host "::error::Setup.exe FileVersion is $file but pubspec.yaml says $env:APP_VERSION"
+            $failed = $true
+          }
+          if ($failed) { exit 1 }
+
+          @(
+            "### Setup.exe version check",
+            "",
+            "| field | Setup.exe | pubspec.yaml |",
+            "| --- | --- | --- |",
+            "| ProductVersion | $prod | $env:APP_VERSION |",
+            "| FileVersion | $file | $env:APP_VERSION |",
+            "",
+            "match: yes"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
       - name: Upload Windows Assets to Release
         uses: softprops/action-gh-release@v2
         with:
@@ -252,6 +293,41 @@ jobs:
             --build-number=${{ steps.version.outputs.build }} \
             --dart-define=API_URL=https://drive.noor.is-a.dev/api \
             --dart-define=APP_BUILD_NUMBER=${{ steps.version.outputs.build }}
+
+      - name: Verify bundle Info.plist version matches pubspec.yaml
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
+        run: |
+          set -euo pipefail
+
+          APP=$(ls -d apps/mobile/build/macos/Build/Products/Release/*.app | head -n 1)
+          PLIST="$APP/Contents/Info.plist"
+          SHORT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")
+          BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")
+          NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$PLIST")
+          echo "$APP: CFBundleShortVersionString=$SHORT CFBundleVersion=$BUNDLE CFBundleName=$NAME (pubspec $VERSION+$BUILD)"
+
+          if [ "$SHORT" != "$VERSION" ] || [ "$BUNDLE" != "$BUILD" ]; then
+            echo "::error::$PLIST has $SHORT ($BUNDLE) but pubspec.yaml says $VERSION+$BUILD"
+            exit 1
+          fi
+          if [ "$NAME" != "NOOR DRIVE" ]; then
+            echo "::error::$PLIST CFBundleName is '$NAME', the menu bar must read 'NOOR DRIVE'"
+            exit 1
+          fi
+
+          {
+            echo "### macOS Info.plist check"
+            echo ""
+            echo "| field | Info.plist | pubspec.yaml |"
+            echo "| --- | --- | --- |"
+            echo "| CFBundleShortVersionString | \`$SHORT\` | \`$VERSION\` |"
+            echo "| CFBundleVersion | \`$BUNDLE\` | \`$BUILD\` |"
+            echo "| CFBundleName | \`$NAME\` | NOOR DRIVE |"
+            echo ""
+            echo "match: yes"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Package Native macOS .dmg & .zip
         run: |
