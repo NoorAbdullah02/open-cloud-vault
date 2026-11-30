@@ -124,6 +124,7 @@ export class StorageService {
       instanceId: process.env.RENDER_INSTANCE_ID || null,
       commit: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || null,
       telegramSessionFingerprint: fingerprint,
+      telegram: this.telegramProvider.getConnectionState(),
     };
   }
 

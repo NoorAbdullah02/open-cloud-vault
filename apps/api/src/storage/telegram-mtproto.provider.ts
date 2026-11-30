@@ -23,6 +23,17 @@ export class TelegramMtprotoProvider implements IStorageProvider {
   private readonly logger = new Logger(TelegramMtprotoProvider.name);
   private client: TelegramClient | null = null;
   private connectPromise: Promise<TelegramClient> | null = null;
+  private lastConnectError: string | null = null;
+  private lastConnectedAt: string | null = null;
+
+  getConnectionState() {
+    return {
+      hasClient: Boolean(this.client),
+      connected: Boolean(this.client && this.client.connected),
+      lastConnectedAt: this.lastConnectedAt,
+      lastConnectError: this.lastConnectError,
+    };
+  }
 
   isConfigured(): boolean {
     return (
@@ -163,9 +174,12 @@ export class TelegramMtprotoProvider implements IStorageProvider {
         try {
           const client = await this.connectClient();
           this.client = client;
+          this.lastConnectError = null;
+          this.lastConnectedAt = new Date().toISOString();
           return client;
         } catch (err) {
           lastError = err;
+          this.lastConnectError = this.getErrorMessage(err).split('\n')[0].slice(0, 160);
           if (this.isSessionConflict(err) && attemptNumber < 2) {
             this.logger.warn(
               'Telegram session is already in use elsewhere (AUTH_KEY_DUPLICATED); retrying with a fresh connection',
