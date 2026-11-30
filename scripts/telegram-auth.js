@@ -1,8 +1,18 @@
+const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { TelegramClient } = require(path.resolve(__dirname, '../apps/api/node_modules/telegram'));
-const { StringSession } = require(path.resolve(__dirname, '../apps/api/node_modules/telegram/sessions'));
-const dotenv = require(path.resolve(__dirname, '../apps/api/node_modules/dotenv'));
+
+// Dependencies are hoisted to the workspace root, so the package can live in
+// either node_modules folder depending on how the repo was installed.
+const fromWorkspace = (name) =>
+  [
+    path.resolve(__dirname, '../node_modules', name),
+    path.resolve(__dirname, '../apps/api/node_modules', name),
+  ].find((candidate) => fs.existsSync(candidate)) || name;
+
+const { TelegramClient } = require(fromWorkspace('telegram'));
+const { StringSession } = require(fromWorkspace('telegram/sessions'));
+const dotenv = require(fromWorkspace('dotenv'));
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
