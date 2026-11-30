@@ -1123,6 +1123,10 @@ export class DriveService {
     return this.storage.getProviderStatuses();
   }
 
+  getStorageDeployment() {
+    return this.storage.getDeploymentInfo();
+  }
+
   async bulkAction(
     userId: string,
     action: 'trash' | 'restore' | 'delete' | 'move',

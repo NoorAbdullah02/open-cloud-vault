@@ -495,6 +495,13 @@ export class DriveController {
     return this.driveService.getStorageProviders();
   }
 
+  // Which instance answered, so two API instances sharing one Telegram session
+  // (the cause of AUTH_KEY_DUPLICATED) become visible from outside.
+  @Get('storage/deployment')
+  getStorageDeployment() {
+    return this.driveService.getStorageDeployment();
+  }
+
   @Patch('storage/preferences')
   updateStoragePreferences(
     @CurrentUser() user: AuthUser,

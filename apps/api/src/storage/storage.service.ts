@@ -1,4 +1,5 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { StorageBackend } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { LocalStorageProvider } from './local-storage.provider';
@@ -106,6 +107,24 @@ export class StorageService {
       telegramChatId: obj.telegramChatId,
     });
     await this.prisma.storageObject.delete({ where: { id: obj.id } });
+  }
+
+  // Identity of the process answering the request: Render gives every instance
+  // its own RENDER_INSTANCE_ID, so two ids behind one URL mean two API
+  // instances sharing the Telegram session (which Telegram rejects as a
+  // duplicated auth key). The fingerprint identifies the configured session
+  // without exposing it.
+  getDeploymentInfo() {
+    const session = process.env.TELEGRAM_SESSION_STRING || '';
+    const fingerprint = session
+      ? createHash('sha256').update(session).digest('hex').slice(0, 12)
+      : null;
+    return {
+      serviceId: process.env.RENDER_SERVICE_ID || null,
+      instanceId: process.env.RENDER_INSTANCE_ID || null,
+      commit: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || null,
+      telegramSessionFingerprint: fingerprint,
+    };
   }
 
   getProviderStatuses() {
