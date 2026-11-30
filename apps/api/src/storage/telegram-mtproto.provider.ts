@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { StorageBackend } from '@prisma/client';
 import { TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions';
@@ -22,6 +22,7 @@ export class TelegramMtprotoProvider implements IStorageProvider {
   readonly backend = StorageBackend.TELEGRAM_MTPROTO;
   private readonly logger = new Logger(TelegramMtprotoProvider.name);
   private client: TelegramClient | null = null;
+  private connectPromise: Promise<TelegramClient> | null = null;
 
   isConfigured(): boolean {
     return (
@@ -33,17 +34,28 @@ export class TelegramMtprotoProvider implements IStorageProvider {
     );
   }
 
-  private async getClient(): Promise<TelegramClient> {
-    if (!this.isConfigured()) {
-      throw new BadRequestException(
-        'Telegram MTProto storage is not enabled or user consent has not been granted.',
-      );
-    }
+  private getErrorMessage(err: unknown): string {
+    const anyErr = err as { errorMessage?: string; message?: string };
+    return String(anyErr?.errorMessage || anyErr?.message || err || '');
+  }
 
-    if (this.client && this.client.connected) {
-      return this.client;
-    }
+  // Telegram keeps one live connection per auth key. A second connection from
+  // another IP is rejected with AUTH_KEY_DUPLICATED, which used to escape as a
+  // bare 500 on download/preview requests.
+  private isSessionConflict(err: unknown): boolean {
+    return this.getErrorMessage(err).includes('AUTH_KEY_DUPLICATED');
+  }
 
+  private async disconnectQuietly(client: TelegramClient | null): Promise<void> {
+    if (!client) return;
+    try {
+      await client.disconnect();
+    } catch {
+      // The stale socket is already gone; nothing left to clean up.
+    }
+  }
+
+  private async connectClient(): Promise<TelegramClient> {
     const apiId = parseInt(process.env.TELEGRAM_API_ID || '0', 10);
     const apiHash = process.env.TELEGRAM_API_HASH || '';
     const sessionString = process.env.TELEGRAM_SESSION_STRING || '';
@@ -67,12 +79,72 @@ export class TelegramMtprotoProvider implements IStorageProvider {
 
     try {
       await Promise.race([connectPromise, timeoutPromise]);
+    } catch (err) {
+      await this.disconnectQuietly(client);
+      throw err;
     } finally {
       clearTimeout(connectTimer!);
     }
 
-    this.client = client;
     return client;
+  }
+
+  private async getClient(): Promise<TelegramClient> {
+    if (!this.isConfigured()) {
+      throw new BadRequestException(
+        'Telegram MTProto storage is not enabled or user consent has not been granted.',
+      );
+    }
+
+    if (this.client && this.client.connected) {
+      return this.client;
+    }
+
+    // One connect attempt at a time: two clients sharing the session string from
+    // the same process fight over the same auth key.
+    if (this.connectPromise) {
+      return this.connectPromise;
+    }
+
+    const attempt = (async (): Promise<TelegramClient> => {
+      await this.disconnectQuietly(this.client);
+      this.client = null;
+
+      let lastError: unknown = new Error('Telegram MTProto connection failed');
+      for (let attemptNumber = 1; attemptNumber <= 2; attemptNumber++) {
+        try {
+          const client = await this.connectClient();
+          this.client = client;
+          return client;
+        } catch (err) {
+          lastError = err;
+          if (this.isSessionConflict(err) && attemptNumber < 2) {
+            this.logger.warn(
+              'Telegram session is already in use elsewhere (AUTH_KEY_DUPLICATED); retrying with a fresh connection',
+            );
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (this.isSessionConflict(lastError)) {
+        this.logger.error(
+          'Telegram session stays duplicated: another instance is using the same TELEGRAM_SESSION_STRING.',
+        );
+        throw new ServiceUnavailableException(
+          'The Telegram vault session is busy in another instance, so files cannot be read right now. Stop any other API using this session and retry.',
+        );
+      }
+
+      throw lastError;
+    })();
+
+    this.connectPromise = attempt.finally(() => {
+      this.connectPromise = null;
+    });
+    return this.connectPromise;
   }
 
   async putObject(input: PutObjectInput): Promise<StoredObjectResult> {
