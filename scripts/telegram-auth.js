@@ -47,7 +47,12 @@ async function main() {
     connectionRetries: 5,
   });
 
+  // Telegram normally delivers the login code to an already signed-in app; with
+  // TELEGRAM_FORCE_SMS=true it is sent by SMS (or an in-app code is requested again).
+  const forceSMS = process.env.TELEGRAM_FORCE_SMS === 'true';
+
   await client.start({
+    forceSMS,
     phoneNumber: async () =>
       await ask('Enter your Telegram phone number (with country code, e.g. +880...): '),
     password: async () =>
