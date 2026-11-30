@@ -55,6 +55,54 @@ export class TelegramMtprotoProvider implements IStorageProvider {
     }
   }
 
+  private async resetClient(): Promise<void> {
+    const stale = this.client;
+    this.client = null;
+    await this.disconnectQuietly(stale);
+  }
+
+  // Turn upstream Telegram failures into responses the UI can show instead of a
+  // bare 500, and keep the error code so a broken file is identifiable.
+  private toStorageError(err: unknown): Error {
+    if (this.isSessionConflict(err)) {
+      return new ServiceUnavailableException(
+        'The Telegram vault session is busy in another instance, so files cannot be read right now. Stop any other API using this session and retry.',
+      );
+    }
+    if (err instanceof BadRequestException || err instanceof ServiceUnavailableException) {
+      return err;
+    }
+    const code = this.getErrorMessage(err) || 'unknown error';
+    const short = code.split('\n')[0].slice(0, 120);
+    this.logger.error(`Telegram vault read failed: ${short}`);
+    return new ServiceUnavailableException(`Telegram vault could not read this file (${short}).`);
+  }
+
+  private async fetchMessages(
+    client: TelegramClient,
+    target: string,
+    ids: number[],
+  ): Promise<any[]> {
+    try {
+      return (await client.getMessages(target, { ids })) as any[];
+    } catch (err) {
+      if (this.isSessionConflict(err)) {
+        throw this.toStorageError(err);
+      }
+      // A connection can report itself connected while its socket is already
+      // dead; drop it and try once on a fresh one before failing.
+      this.logger.warn(`Telegram getMessages failed (${this.getErrorMessage(err)}); reconnecting once`);
+      await this.resetClient();
+      const retryClient = await this.getClient();
+      try {
+        return (await retryClient.getMessages(target, { ids })) as any[];
+      } catch (retryErr) {
+        await this.resetClient();
+        throw this.toStorageError(retryErr);
+      }
+    }
+  }
+
   private async connectClient(): Promise<TelegramClient> {
     const apiId = parseInt(process.env.TELEGRAM_API_ID || '0', 10);
     const apiHash = process.env.TELEGRAM_API_HASH || '';
@@ -282,7 +330,7 @@ export class TelegramMtprotoProvider implements IStorageProvider {
               for (let i = firstChunkIdx; i <= lastChunkIdx; i++) {
                 if (isAborted || passThrough.destroyed) break;
                 const msgId = chunkMessageIds[i];
-                const messages = await client.getMessages(target, { ids: [msgId] });
+                const messages = await this.fetchMessages(client, target, [msgId]);
                 const message = messages[0];
                 if (!message || !message.media) {
                   throw new BadRequestException(`Chunk part ${i + 1} not found in Telegram vault`);
@@ -337,9 +385,7 @@ export class TelegramMtprotoProvider implements IStorageProvider {
       throw new BadRequestException('Missing Telegram message ID for retrieval');
     }
 
-    const messages = await client.getMessages(defaultTarget, {
-      ids: [params.telegramMessageId],
-    });
+    const messages = await this.fetchMessages(client, defaultTarget, [params.telegramMessageId]);
 
     const message = messages[0];
     if (!message || !message.media) {
