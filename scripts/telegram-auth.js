@@ -24,6 +24,11 @@ const rl = readline.createInterface({
 const ask = (q) =>
   new Promise((resolve) => rl.question(q, (ans) => resolve(ans.trim())));
 
+// `--qr` signs in by scanning a QR code from the Telegram app instead of
+// waiting for a login code, which never arrives when Telegram decides to
+// deliver it in-app and SMS is unavailable.
+const useQr = process.argv.includes('--qr');
+
 async function main() {
   console.log('=== NOOR DRIVE — Telegram MTProto Connection Setup ===\n');
 
@@ -47,20 +52,40 @@ async function main() {
     connectionRetries: 5,
   });
 
-  // Telegram normally delivers the login code to an already signed-in app; with
-  // TELEGRAM_FORCE_SMS=true it is sent by SMS (or an in-app code is requested again).
-  const forceSMS = process.env.TELEGRAM_FORCE_SMS === 'true';
+  if (useQr) {
+    const QRCode = require(fromWorkspace('qrcode'));
+    await client.connect();
+    console.log(
+      'Telegram app → Settings → Devices → Link Desktop Device → scan the QR below.\n',
+    );
+    await client.signInUserWithQrCode(
+      { apiId, apiHash },
+      {
+        qrCode: async ({ token }) => {
+          const url = `tg://login?token=${token.toString('base64url')}`;
+          const qr = await QRCode.toString(url, { type: 'terminal', small: true });
+          console.log(qr);
+          console.log('(the QR refreshes every ~30 seconds)\n');
+        },
+        password: async () => await ask('Enter your Telegram 2FA password: '),
+        onError: (err) => console.error('Telegram auth error:', err),
+      },
+    );
+  } else {
+    // Telegram normally delivers the login code to an already signed-in app; with
+    // TELEGRAM_FORCE_SMS=true it asks for an SMS code instead.
+    const forceSMS = process.env.TELEGRAM_FORCE_SMS === 'true';
 
-  await client.start({
-    forceSMS,
-    phoneNumber: async () =>
-      await ask('Enter your Telegram phone number (with country code, e.g. +880...): '),
-    password: async () =>
-      await ask('Enter your Telegram 2FA password (leave blank if none): '),
-    phoneCode: async () =>
-      await ask('Enter the login code sent to your Telegram app: '),
-    onError: (err) => console.error('Telegram auth error:', err),
-  });
+    await client.start({
+      forceSMS,
+      phoneNumber: async () =>
+        await ask('Enter your Telegram phone number (with country code, e.g. +880...): '),
+      password: async () =>
+        await ask('Enter your Telegram 2FA password (leave blank if none): '),
+      phoneCode: async () => await ask('Enter the login code sent to your Telegram app: '),
+      onError: (err) => console.error('Telegram auth error:', err),
+    });
+  }
 
   console.log('\nConnected successfully to Telegram!');
   console.log('\nUpdate these lines in your .env file:\n');
@@ -76,4 +101,3 @@ main().catch((err) => {
   console.error(err);
   process.exit(1);
 });
-
