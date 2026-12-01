@@ -7,7 +7,10 @@ import { PassThrough } from 'stream';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import bigInt from 'big-integer';
+// big-integer is a CommonJS function. Without esModuleInterop a default import
+// compiles to `big_integer_1.default(...)`, which is undefined at runtime and
+// broke every iterDownload offset.
+import bigInt = require('big-integer');
 import {
   GetObjectParams,
   IStorageProvider,
