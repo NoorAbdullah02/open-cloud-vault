@@ -22,7 +22,9 @@ const TELEGRAM_SINGLE_PART_BYTES = 1800 * 1024 * 1024; // 1.8 GB safe chunk limi
 const HEALTH_PROBE_TTL_MS = 60_000;
 const HEALTH_PROBE_TIMEOUT_MS = 8_000;
 const DOWNLOAD_CHUNK_BYTES = 512 * 1024; // GramJS caps one upload.getFile at 512 KB
-const DOWNLOAD_WORKERS = 8;
+// Measured from this host: 1 worker 0.67 MB/s, 4 workers 1.21 MB/s, 8 workers
+// 1.05 MB/s. The cap is the network path (~10 Mbps), not the worker count.
+const DOWNLOAD_WORKERS = 4;
 
 export interface VaultHealth {
   status: 'ok' | 'degraded' | 'unconfigured';
