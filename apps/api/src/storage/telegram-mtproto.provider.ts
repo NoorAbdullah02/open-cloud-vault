@@ -103,12 +103,26 @@ export class TelegramMtprotoProvider implements IStorageProvider {
       } catch (err) {
         // Connect failures arrive already mapped to a friendly 503, so the raw
         // code recorded by getClient is what the banner needs to explain it.
-        code =
+        const raw =
           err instanceof ServiceUnavailableException
             ? this.lastConnectError || 'unreachable'
             : this.getErrorMessage(err).split('\n')[0].slice(0, 120) || 'unreachable';
-        this.logger.warn(`Telegram health probe failed: ${code}`);
-        await this.resetClient();
+
+        // The probe never disconnects the shared client: an in-flight download,
+        // preview or upload is streaming from it, and a health check must not
+        // cut that off. Recovery stays with the read path that owns the request.
+        if (raw.includes('timed out') && this.client?.connected) {
+          // A deadline on a connection that is still up means a busy vault, not
+          // a dead one, so keep the previous verdict rather than raising a false
+          // alarm while a transfer is running.
+          this.logger.warn(
+            'Telegram health probe timed out on a busy connection; keeping the previous verdict',
+          );
+          code = this.lastProbe?.code ?? null;
+        } else {
+          code = raw;
+          this.logger.warn(`Telegram health probe failed: ${code}`);
+        }
       }
       this.lastProbe = { at: Date.now(), code };
       return this.lastProbe;
