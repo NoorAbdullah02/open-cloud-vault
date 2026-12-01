@@ -1127,6 +1127,10 @@ export class DriveService {
     return this.storage.getDeploymentInfo();
   }
 
+  getVaultHealth() {
+    return this.storage.getVaultHealth();
+  }
+
   async bulkAction(
     userId: string,
     action: 'trash' | 'restore' | 'delete' | 'move',

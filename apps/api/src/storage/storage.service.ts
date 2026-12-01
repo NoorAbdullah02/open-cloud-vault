@@ -109,6 +109,12 @@ export class StorageService {
     await this.prisma.storageObject.delete({ where: { id: obj.id } });
   }
 
+  // For the web banner: the provider probes the vault at most once per minute
+  // and reuses the client that file traffic already opened.
+  getVaultHealth() {
+    return this.telegramProvider.getHealth();
+  }
+
   // Identity of the process answering the request: Render gives every instance
   // its own RENDER_INSTANCE_ID, so two ids behind one URL mean two API
   // instances sharing the Telegram session (which Telegram rejects as a

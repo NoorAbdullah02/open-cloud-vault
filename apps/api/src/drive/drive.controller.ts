@@ -495,6 +495,12 @@ export class DriveController {
     return this.driveService.getStorageProviders();
   }
 
+  // Whether the vault can serve files right now, for the UI banner.
+  @Get('health')
+  getVaultHealth() {
+    return this.driveService.getVaultHealth();
+  }
+
   // Which instance answered, so two API instances sharing one Telegram session
   // (the cause of AUTH_KEY_DUPLICATED) become visible from outside.
   @Get('storage/deployment')

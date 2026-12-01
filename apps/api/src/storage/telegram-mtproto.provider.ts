@@ -16,6 +16,40 @@ import {
 } from './storage-provider.interface';
 
 const TELEGRAM_SINGLE_PART_BYTES = 1800 * 1024 * 1024; // 1.8 GB safe chunk limit (Telegram limit is 2 GB)
+const HEALTH_PROBE_TTL_MS = 60_000;
+const HEALTH_PROBE_TIMEOUT_MS = 8_000;
+
+export interface VaultHealth {
+  status: 'ok' | 'degraded' | 'unconfigured';
+  code: string | null;
+  message: string | null;
+}
+
+// Telegram's error code decides what the user has to do next, so the health
+// banner and the per-file error stay in sync by sharing this mapping.
+function describeFailure(raw: string): { code: string; message: string } {
+  if (raw.includes('AUTH_KEY_DUPLICATED')) {
+    return {
+      code: 'session_busy',
+      message:
+        'The Telegram session is open on another server, so the vault cannot read files. Stop the other API instance and retry.',
+    };
+  }
+  if (/AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|SESSION_REVOKED|USER_DEACTIVATED/.test(raw)) {
+    return {
+      code: 'session_invalid',
+      message:
+        'The Telegram vault session was signed out. Sign in again with scripts/telegram-auth.js --qr and update TELEGRAM_SESSION_STRING.',
+    };
+  }
+  if (raw.includes('FLOOD_WAIT')) {
+    return {
+      code: 'rate_limited',
+      message: 'Telegram is rate limiting file access. The vault works again in a few minutes.',
+    };
+  }
+  return { code: 'unavailable', message: `The Telegram vault is unreachable (${raw}).` };
+}
 
 @Injectable()
 export class TelegramMtprotoProvider implements IStorageProvider {
@@ -25,6 +59,8 @@ export class TelegramMtprotoProvider implements IStorageProvider {
   private connectPromise: Promise<TelegramClient> | null = null;
   private lastConnectError: string | null = null;
   private lastConnectedAt: string | null = null;
+  private lastProbe: { at: number; code: string | null } | null = null;
+  private probeInFlight: Promise<{ at: number; code: string | null }> | null = null;
 
   getConnectionState() {
     return {
@@ -33,6 +69,54 @@ export class TelegramMtprotoProvider implements IStorageProvider {
       lastConnectedAt: this.lastConnectedAt,
       lastConnectError: this.lastConnectError,
     };
+  }
+
+  // Probes the vault at most once per TTL, reusing the client that reads and
+  // uploads already use, so a vault that is really down is detected on its own
+  // without opening a Telegram connection on every poll.
+  async getHealth(): Promise<VaultHealth> {
+    if (!this.isConfigured()) {
+      return {
+        status: 'unconfigured',
+        code: 'unconfigured',
+        message: 'Telegram storage is not configured (TELEGRAM_* environment variables are missing).',
+      };
+    }
+    const probe = await this.probeHealth();
+    if (!probe.code) return { status: 'ok', code: null, message: null };
+    return { status: 'degraded', ...describeFailure(probe.code) };
+  }
+
+  private async probeHealth(): Promise<{ at: number; code: string | null }> {
+    if (this.lastProbe && Date.now() - this.lastProbe.at < HEALTH_PROBE_TTL_MS) {
+      return this.lastProbe;
+    }
+    if (this.probeInFlight) return this.probeInFlight;
+
+    this.probeInFlight = (async () => {
+      let code: string | null = null;
+      try {
+        const client = await this.getClient();
+        // A single small RPC proves the session is still authorised without
+        // downloading anything.
+        await this.withTimeout(client.getMe(), HEALTH_PROBE_TIMEOUT_MS, 'Telegram health probe');
+      } catch (err) {
+        // Connect failures arrive already mapped to a friendly 503, so the raw
+        // code recorded by getClient is what the banner needs to explain it.
+        code =
+          err instanceof ServiceUnavailableException
+            ? this.lastConnectError || 'unreachable'
+            : this.getErrorMessage(err).split('\n')[0].slice(0, 120) || 'unreachable';
+        this.logger.warn(`Telegram health probe failed: ${code}`);
+        await this.resetClient();
+      }
+      this.lastProbe = { at: Date.now(), code };
+      return this.lastProbe;
+    })().finally(() => {
+      this.probeInFlight = null;
+    });
+
+    return this.probeInFlight;
   }
 
   isConfigured(): boolean {
@@ -48,6 +132,21 @@ export class TelegramMtprotoProvider implements IStorageProvider {
   private getErrorMessage(err: unknown): string {
     const anyErr = err as { errorMessage?: string; message?: string };
     return String(anyErr?.errorMessage || anyErr?.message || err || '');
+  }
+
+  private async withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer: NodeJS.Timeout;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)),
+        ms,
+      );
+    });
+    try {
+      return await Promise.race([work, timeout]);
+    } finally {
+      clearTimeout(timer!);
+    }
   }
 
   // Telegram keeps one live connection per auth key. A second connection from
@@ -73,20 +172,14 @@ export class TelegramMtprotoProvider implements IStorageProvider {
   }
 
   // Turn upstream Telegram failures into responses the UI can show instead of a
-  // bare 500, and keep the error code so a broken file is identifiable.
+  // bare 500. The health endpoint has its own probe, so nothing is remembered here.
   private toStorageError(err: unknown): Error {
-    if (this.isSessionConflict(err)) {
-      return new ServiceUnavailableException(
-        'The Telegram vault session is busy in another instance, so files cannot be read right now. Stop any other API using this session and retry.',
-      );
-    }
     if (err instanceof BadRequestException || err instanceof ServiceUnavailableException) {
       return err;
     }
-    const code = this.getErrorMessage(err) || 'unknown error';
-    const short = code.split('\n')[0].slice(0, 120);
-    this.logger.error(`Telegram vault read failed: ${short}`);
-    return new ServiceUnavailableException(`Telegram vault could not read this file (${short}).`);
+    const raw = this.getErrorMessage(err).split('\n')[0].slice(0, 120) || 'unknown error';
+    this.logger.error(`Telegram vault request failed: ${raw}`);
+    return new ServiceUnavailableException(describeFailure(raw).message);
   }
 
   private async fetchMessages(
@@ -127,22 +220,11 @@ export class TelegramMtprotoProvider implements IStorageProvider {
     });
 
     // 15-second connect timeout to prevent indefinite hangs
-    const connectPromise = client.connect();
-    let connectTimer: NodeJS.Timeout;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      connectTimer = setTimeout(
-        () => reject(new Error('Telegram MTProto connect timed out after 15s')),
-        15000,
-      );
-    });
-
     try {
-      await Promise.race([connectPromise, timeoutPromise]);
+      await this.withTimeout(client.connect(), 15000, 'Telegram MTProto connect');
     } catch (err) {
       await this.disconnectQuietly(client);
       throw err;
-    } finally {
-      clearTimeout(connectTimer!);
     }
 
     return client;
@@ -165,42 +247,21 @@ export class TelegramMtprotoProvider implements IStorageProvider {
       return this.connectPromise;
     }
 
+    // A session that is duplicated on another instance cannot be fixed by
+    // retrying here, so fail fast with the mapped error instead of retrying.
     const attempt = (async (): Promise<TelegramClient> => {
-      await this.disconnectQuietly(this.client);
-      this.client = null;
-
-      let lastError: unknown = new Error('Telegram MTProto connection failed');
-      for (let attemptNumber = 1; attemptNumber <= 2; attemptNumber++) {
-        try {
-          const client = await this.connectClient();
-          this.client = client;
-          this.lastConnectError = null;
-          this.lastConnectedAt = new Date().toISOString();
-          return client;
-        } catch (err) {
-          lastError = err;
-          this.lastConnectError = this.getErrorMessage(err).split('\n')[0].slice(0, 160);
-          if (this.isSessionConflict(err) && attemptNumber < 2) {
-            this.logger.warn(
-              'Telegram session is already in use elsewhere (AUTH_KEY_DUPLICATED); retrying with a fresh connection',
-            );
-            await new Promise((resolve) => setTimeout(resolve, 1500));
-            continue;
-          }
-          break;
-        }
+      await this.resetClient();
+      try {
+        const client = await this.connectClient();
+        this.client = client;
+        this.lastConnectError = null;
+        this.lastConnectedAt = new Date().toISOString();
+        return client;
+      } catch (err) {
+        this.lastConnectError = this.getErrorMessage(err).split('\n')[0].slice(0, 160);
+        this.logger.error(`Telegram connect failed: ${this.lastConnectError}`);
+        throw this.toStorageError(err);
       }
-
-      if (this.isSessionConflict(lastError)) {
-        this.logger.error(
-          'Telegram session stays duplicated: another instance is using the same TELEGRAM_SESSION_STRING.',
-        );
-        throw new ServiceUnavailableException(
-          'The Telegram vault session is busy in another instance, so files cannot be read right now. Stop any other API using this session and retry.',
-        );
-      }
-
-      throw lastError;
     })();
 
     this.connectPromise = attempt.finally(() => {
@@ -224,22 +285,15 @@ export class TelegramMtprotoProvider implements IStorageProvider {
         ? new CustomFile(input.fileName, input.sizeBytes, '', input.buffer)
         : input.tempFilePath!;
 
-      let sendTimer: NodeJS.Timeout;
-      const sendPromise = client.sendFile(target, {
-        file: filePayload,
-        forceDocument: true,
-        caption: `NoorDrive | ${input.fileName} | sha256:${input.checksumSha256.slice(0, 16)}`,
-      });
-      const timeoutSend = new Promise<never>((_, reject) => {
-        sendTimer = setTimeout(
-          () => reject(new Error(`Telegram sendFile timed out after ${Math.round(timeoutMs / 1000)}s`)),
-          timeoutMs,
-        );
-      });
-
-      const sentMessage: any = await Promise.race([sendPromise, timeoutSend]).finally(() => {
-        clearTimeout(sendTimer!);
-      });
+      const sentMessage: any = await this.withTimeout(
+        client.sendFile(target, {
+          file: filePayload,
+          forceDocument: true,
+          caption: `NoorDrive | ${input.fileName} | sha256:${input.checksumSha256.slice(0, 16)}`,
+        }),
+        timeoutMs,
+        'Telegram sendFile',
+      );
 
       const msgId = sentMessage.id;
       return {

@@ -95,6 +95,7 @@ import CodeViewer from '@/components/CodeViewer';
 import TextEditorViewer from '@/components/TextEditorViewer';
 import SpotlightPalette from '@/components/SpotlightPalette';
 import ThreeConstellationBackground from '@/components/ThreeConstellationBackground';
+import VaultHealthBanner from '@/components/VaultHealthBanner';
 import {
   savePendingUpload,
   removePendingUpload,
@@ -3204,6 +3205,8 @@ function DriveDashboardContent() {
           }}
           className="flex-1 px-3 sm:px-6 md:px-8 pt-3 sm:pt-6 pb-24 md:pb-8 overflow-y-auto space-y-5 sm:space-y-6 max-w-full overflow-x-hidden min-w-0"
         >
+          <VaultHealthBanner />
+
           {/* Quick Overview Cards (Only on My Drive root) */}
           {view === 'my-drive' && !folderId && !search && (
             <div className="flex sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 overflow-x-auto pb-1 sm:pb-0">
