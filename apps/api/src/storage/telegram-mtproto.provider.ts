@@ -3,7 +3,7 @@ import { StorageBackend } from '@prisma/client';
 import { TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions';
 import { CustomFile } from 'telegram/client/uploads';
-import { Readable, PassThrough } from 'stream';
+import { PassThrough } from 'stream';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -61,6 +61,7 @@ export class TelegramMtprotoProvider implements IStorageProvider {
   private lastConnectedAt: string | null = null;
   private lastProbe: { at: number; code: string | null } | null = null;
   private probeInFlight: Promise<{ at: number; code: string | null }> | null = null;
+  private lastStorageError: { at: string; code: string } | null = null;
 
   getConnectionState() {
     return {
@@ -68,6 +69,7 @@ export class TelegramMtprotoProvider implements IStorageProvider {
       connected: Boolean(this.client && this.client.connected),
       lastConnectedAt: this.lastConnectedAt,
       lastConnectError: this.lastConnectError,
+      lastStorageError: this.lastStorageError,
     };
   }
 
@@ -185,15 +187,22 @@ export class TelegramMtprotoProvider implements IStorageProvider {
     await this.disconnectQuietly(stale);
   }
 
+  // Keeps the raw upstream code, which is the only way to see what Telegram
+  // actually said when a file cannot be read (prod logs are not always at hand).
+  private recordStorageError(err: unknown): string {
+    const code = this.getErrorMessage(err).split('\n')[0].slice(0, 120) || 'unknown error';
+    this.lastStorageError = { at: new Date().toISOString(), code };
+    this.logger.error(`Telegram vault request failed: ${code}`);
+    return code;
+  }
+
   // Turn upstream Telegram failures into responses the UI can show instead of a
   // bare 500. The health endpoint has its own probe, so nothing is remembered here.
   private toStorageError(err: unknown): Error {
     if (err instanceof BadRequestException || err instanceof ServiceUnavailableException) {
       return err;
     }
-    const raw = this.getErrorMessage(err).split('\n')[0].slice(0, 120) || 'unknown error';
-    this.logger.error(`Telegram vault request failed: ${raw}`);
-    return new ServiceUnavailableException(describeFailure(raw).message);
+    return new ServiceUnavailableException(describeFailure(this.recordStorageError(err)).message);
   }
 
   private async fetchMessages(
@@ -229,7 +238,9 @@ export class TelegramMtprotoProvider implements IStorageProvider {
     const client = new TelegramClient(new StringSession(sessionString), apiId, apiHash, {
       connectionRetries: 5,
       timeout: 30,
-      floodSleepThreshold: 300,
+      // A long FLOOD_WAIT used to put the request to sleep for up to 5 minutes
+      // with no bytes and no error. Fail fast so the UI can say why.
+      floodSleepThreshold: 10,
       useWSS: false,
     });
 
@@ -451,6 +462,7 @@ export class TelegramMtprotoProvider implements IStorageProvider {
                 passThrough.end();
               }
             } catch (err) {
+              this.recordStorageError(err);
               passThrough.destroy(err as Error);
             }
           })();
@@ -477,77 +489,57 @@ export class TelegramMtprotoProvider implements IStorageProvider {
     const start = params.range ? Math.max(0, params.range.start) : 0;
     const requestedBytes = params.range ? params.range.end - start + 1 : undefined;
 
-    // High performance streaming: Use iterDownload for instant chunk delivery & range streaming
-    try {
-      const passThrough = new PassThrough();
-      let isAborted = false;
-      passThrough.on('close', () => { isAborted = true; });
-      passThrough.on('error', () => { isAborted = true; });
+    // Stream chunks as they arrive and stop at the requested range. There is
+    // deliberately no downloadMedia fallback: it buffers the entire file in
+    // memory, and a 113 MB video exceeded the container's heap limit.
+    const passThrough = new PassThrough();
+    let isAborted = false;
+    passThrough.on('close', () => { isAborted = true; });
+    passThrough.on('error', () => { isAborted = true; });
 
-      // 4096 is MIN_CHUNK_SIZE for GramJS offset alignment
-      const alignedStart = start - (start % 4096);
-      const leadingSkip = start - alignedStart;
+    // 4096 is MIN_CHUNK_SIZE for GramJS offset alignment
+    const alignedStart = start - (start % 4096);
+    const leadingSkip = start - alignedStart;
 
-      (async () => {
-        try {
-          let sentBytes = 0;
-          for await (const chunk of client.iterDownload({
-            file: message.media,
-            offset: bigInt(alignedStart),
-            requestSize: 512 * 1024,
-          })) {
-            if (isAborted || passThrough.destroyed) {
-              break;
-            }
-            let bufferChunk: Buffer = chunk as Buffer;
-            if (leadingSkip > 0 && sentBytes === 0) {
-              bufferChunk = bufferChunk.subarray(leadingSkip);
-            }
-            if (requestedBytes !== undefined) {
-              const remaining = requestedBytes - sentBytes;
-              if (remaining <= 0) break;
-              if (bufferChunk.length > remaining) {
-                bufferChunk = bufferChunk.subarray(0, remaining);
-              }
-            }
-            sentBytes += bufferChunk.length;
-            const canContinue = passThrough.write(bufferChunk);
-            if (!canContinue) {
-              await new Promise((resolve) => passThrough.once('drain', resolve));
-            }
-            if (requestedBytes !== undefined && sentBytes >= requestedBytes) {
-              break;
+    (async () => {
+      try {
+        let sentBytes = 0;
+        for await (const chunk of client.iterDownload({
+          file: message.media,
+          offset: bigInt(alignedStart),
+          requestSize: 512 * 1024,
+        })) {
+          if (isAborted || passThrough.destroyed) {
+            break;
+          }
+          let bufferChunk: Buffer = chunk as Buffer;
+          if (leadingSkip > 0 && sentBytes === 0) {
+            bufferChunk = bufferChunk.subarray(leadingSkip);
+          }
+          if (requestedBytes !== undefined) {
+            const remaining = requestedBytes - sentBytes;
+            if (remaining <= 0) break;
+            if (bufferChunk.length > remaining) {
+              bufferChunk = bufferChunk.subarray(0, remaining);
             }
           }
-          passThrough.end();
-        } catch (streamErr) {
-          this.logger.warn(`iterDownload streaming failed, falling back to downloadMedia: ${streamErr}`);
-          try {
-            const buffer = (await client.downloadMedia(message, {})) as Buffer;
-            if (params.range) {
-              const subStart = Math.max(0, params.range.start);
-              const subEnd = Math.min(buffer.length - 1, params.range.end);
-              passThrough.end(buffer.subarray(subStart, subEnd + 1));
-            } else {
-              passThrough.end(buffer);
-            }
-          } catch (fallbackErr) {
-            passThrough.destroy(fallbackErr as Error);
+          sentBytes += bufferChunk.length;
+          const canContinue = passThrough.write(bufferChunk);
+          if (!canContinue) {
+            await new Promise((resolve) => passThrough.once('drain', resolve));
+          }
+          if (requestedBytes !== undefined && sentBytes >= requestedBytes) {
+            break;
           }
         }
-      })();
-
-      return passThrough;
-    } catch (e: any) {
-      this.logger.warn(`Could not start iterDownload stream: ${e.message}, falling back to downloadMedia`);
-      const buffer = (await client.downloadMedia(message, {})) as Buffer;
-      if (params.range) {
-        const subStart = Math.max(0, params.range.start);
-        const subEnd = Math.min(buffer.length - 1, params.range.end);
-        return Readable.from(buffer.subarray(subStart, subEnd + 1));
+        passThrough.end();
+      } catch (streamErr) {
+        this.recordStorageError(streamErr);
+        passThrough.destroy(streamErr as Error);
       }
-      return Readable.from(buffer);
-    }
+    })();
+
+    return passThrough;
   }
 
   async deleteObject(params: GetObjectParams): Promise<void> {
