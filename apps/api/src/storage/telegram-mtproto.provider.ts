@@ -22,7 +22,7 @@ const TELEGRAM_SINGLE_PART_BYTES = 1800 * 1024 * 1024; // 1.8 GB safe chunk limi
 const HEALTH_PROBE_TTL_MS = 60_000;
 const HEALTH_PROBE_TIMEOUT_MS = 8_000;
 const DOWNLOAD_CHUNK_BYTES = 512 * 1024; // GramJS caps one upload.getFile at 512 KB
-const DOWNLOAD_WORKERS = 4;
+const DOWNLOAD_WORKERS = 8;
 
 export interface VaultHealth {
   status: 'ok' | 'degraded' | 'unconfigured';
