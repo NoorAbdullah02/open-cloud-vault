@@ -21,6 +21,8 @@ import {
 const TELEGRAM_SINGLE_PART_BYTES = 1800 * 1024 * 1024; // 1.8 GB safe chunk limit (Telegram limit is 2 GB)
 const HEALTH_PROBE_TTL_MS = 60_000;
 const HEALTH_PROBE_TIMEOUT_MS = 8_000;
+const DOWNLOAD_CHUNK_BYTES = 512 * 1024; // GramJS caps one upload.getFile at 512 KB
+const DOWNLOAD_WORKERS = 4;
 
 export interface VaultHealth {
   status: 'ok' | 'degraded' | 'unconfigured';
@@ -393,6 +395,95 @@ export class TelegramMtprotoProvider implements IStorageProvider {
     };
   }
 
+  // Each upload.getFile costs one round trip, so a single reader is latency
+  // bound (~0.7 MB/s from a distant region). Several chunks are fetched at once
+  // and written in byte order, so the client still receives a plain stream.
+  private async streamRangeInParallel(
+    client: TelegramClient,
+    media: any,
+    start: number,
+    end: number,
+    passThrough: PassThrough,
+    isAborted: () => boolean,
+  ): Promise<void> {
+    const firstChunk = Math.floor(start / DOWNLOAD_CHUNK_BYTES);
+    const lastChunk = Math.floor(end / DOWNLOAD_CHUNK_BYTES);
+    const workers = Math.min(DOWNLOAD_WORKERS, lastChunk - firstChunk + 1);
+    const maxAhead = workers * 2;
+    const ready = new Map<number, Buffer>();
+    const stopped = () => isAborted() || passThrough.destroyed;
+    let activeWorkers = workers;
+    let failure: unknown = null;
+    let wakeWriter: (() => void) | null = null;
+
+    const fetchWorker = async (worker: number) => {
+      let index = firstChunk + worker;
+      try {
+        for await (const chunk of client.iterDownload({
+          file: media,
+          offset: bigInt(index * DOWNLOAD_CHUNK_BYTES),
+          chunkSize: DOWNLOAD_CHUNK_BYTES,
+          requestSize: DOWNLOAD_CHUNK_BYTES,
+          stride: DOWNLOAD_CHUNK_BYTES * workers,
+        })) {
+          // Keep each worker at most maxAhead chunks ahead of the writer.
+          while (ready.size >= maxAhead && !stopped()) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+          if (stopped() || failure) return;
+          ready.set(index, chunk as Buffer);
+          const wake = wakeWriter;
+          wakeWriter = null;
+          wake?.();
+          index += workers;
+          if (index > lastChunk) return;
+        }
+      } catch (err) {
+        failure = err;
+        this.recordStorageError(err);
+        passThrough.destroy(err as Error);
+      } finally {
+        activeWorkers -= 1;
+        const wake = wakeWriter;
+        wakeWriter = null;
+        wake?.();
+      }
+    };
+
+    const workersDone = Promise.allSettled(
+      Array.from({ length: workers }, (_, worker) => fetchWorker(worker)),
+    );
+
+    try {
+      for (let index = firstChunk; index <= lastChunk; index++) {
+        let chunk = ready.get(index);
+        while (!chunk) {
+          if (failure) throw failure;
+          if (stopped()) return;
+          if (activeWorkers === 0) {
+            throw new Error('Telegram ended the stream before the requested range was delivered');
+          }
+          await new Promise<void>((resolve) => {
+            wakeWriter = resolve;
+            setTimeout(resolve, 100);
+          });
+          chunk = ready.get(index);
+        }
+        ready.delete(index);
+
+        // Trim the first and last chunk to the exact requested byte window.
+        const chunkStart = index * DOWNLOAD_CHUNK_BYTES;
+        const from = Math.max(0, start - chunkStart);
+        const to = Math.min(chunk.length, end + 1 - chunkStart);
+        if (to > from && !passThrough.write(chunk.subarray(from, to))) {
+          await new Promise<void>((resolve) => passThrough.once('drain', resolve));
+        }
+      }
+    } finally {
+      await workersDone;
+    }
+  }
+
   async getObjectStream(params: GetObjectParams): Promise<NodeJS.ReadableStream> {
     const client = await this.getClient();
     const defaultTarget = params.telegramChatId || process.env.TELEGRAM_TARGET_CHANNEL || 'me';
@@ -490,51 +581,23 @@ export class TelegramMtprotoProvider implements IStorageProvider {
     }
 
     const start = params.range ? Math.max(0, params.range.start) : 0;
-    const requestedBytes = params.range ? params.range.end - start + 1 : undefined;
+    const documentSize = Number((message.media as any)?.document?.size ?? 0);
+    const totalBytes = documentSize || (params.range ? params.range.end + 1 : 0);
+    if (!totalBytes) {
+      throw new BadRequestException('Telegram did not report a size for this file, so it cannot be streamed');
+    }
+    const end = params.range ? Math.min(params.range.end, totalBytes - 1) : totalBytes - 1;
 
-    // Stream chunks as they arrive and stop at the requested range. There is
-    // deliberately no downloadMedia fallback: it buffers the entire file in
-    // memory, and a 113 MB video exceeded the container's heap limit.
+    // There is deliberately no downloadMedia fallback: it buffers the entire
+    // file in memory, and a 113 MB video exceeded the container's heap limit.
     const passThrough = new PassThrough();
     let isAborted = false;
     passThrough.on('close', () => { isAborted = true; });
     passThrough.on('error', () => { isAborted = true; });
 
-    // 4096 is MIN_CHUNK_SIZE for GramJS offset alignment
-    const alignedStart = start - (start % 4096);
-    const leadingSkip = start - alignedStart;
-
     (async () => {
       try {
-        let sentBytes = 0;
-        for await (const chunk of client.iterDownload({
-          file: message.media,
-          offset: bigInt(alignedStart),
-          requestSize: 512 * 1024,
-        })) {
-          if (isAborted || passThrough.destroyed) {
-            break;
-          }
-          let bufferChunk: Buffer = chunk as Buffer;
-          if (leadingSkip > 0 && sentBytes === 0) {
-            bufferChunk = bufferChunk.subarray(leadingSkip);
-          }
-          if (requestedBytes !== undefined) {
-            const remaining = requestedBytes - sentBytes;
-            if (remaining <= 0) break;
-            if (bufferChunk.length > remaining) {
-              bufferChunk = bufferChunk.subarray(0, remaining);
-            }
-          }
-          sentBytes += bufferChunk.length;
-          const canContinue = passThrough.write(bufferChunk);
-          if (!canContinue) {
-            await new Promise((resolve) => passThrough.once('drain', resolve));
-          }
-          if (requestedBytes !== undefined && sentBytes >= requestedBytes) {
-            break;
-          }
-        }
+        await this.streamRangeInParallel(client, message.media, start, end, passThrough, () => isAborted);
         passThrough.end();
       } catch (streamErr) {
         this.recordStorageError(streamErr);
