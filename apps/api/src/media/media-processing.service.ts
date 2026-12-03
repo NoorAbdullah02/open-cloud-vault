@@ -12,6 +12,13 @@ const VIDEO_EXTENSIONS = new Set([
 // Only the ISO-BMFF family understands -movflags +faststart; running ffmpeg on
 // an mkv/webm/avi just burns a pass and produces no faststart box.
 const FASTSTART_EXTENSIONS = new Set(['mp4', 'mov', 'm4v']);
+// A card only paints a small thumbnail, so there is no point storing the full
+// 4K frame (one was 305 KB at 2160x3840). Cap the longest edge; small clips
+// keep their own size instead of being blown up to it.
+const POSTER_MAX_EDGE = 1280;
+const POSTER_SCALE_FILTER =
+  `scale='min(${POSTER_MAX_EDGE},iw)':'min(${POSTER_MAX_EDGE},ih)'` +
+  ':force_original_aspect_ratio=decrease';
 
 @Injectable()
 export class MediaProcessingService {
@@ -108,7 +115,8 @@ export class MediaProcessingService {
     if (!this.isFfmpegAvailable()) return false;
     // Seek before -i (fast seek) and single-threaded: a 4K HEVC frame only
     // needs the keyframe it lands on, and the free Render instance has too
-    // little RAM for a multi-threaded decode of the whole GOP.
+    // little RAM for a multi-threaded decode of the whole GOP. The scale
+    // filter shrinks the decoded frame before it is encoded as a JPEG.
     for (const seek of ['0', '00:00:01']) {
       try {
         await this.runFfmpeg([
@@ -119,6 +127,7 @@ export class MediaProcessingService {
           '-frames:v', '1',
           '-an',
           '-q:v', '3',
+          '-vf', POSTER_SCALE_FILTER,
           outputPath,
         ]);
         const stat = await fs.promises.stat(outputPath);
