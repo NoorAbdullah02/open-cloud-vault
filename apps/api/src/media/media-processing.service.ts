@@ -106,33 +106,49 @@ export class MediaProcessingService {
 
   async extractPoster(inputPath: string, outputPath: string): Promise<boolean> {
     if (!this.isFfmpegAvailable()) return false;
-    try {
-      await this.runFfmpeg([
-        '-y',
-        '-i', inputPath,
-        '-ss', '00:00:01',
-        '-vframes', '1',
-        '-q:v', '2',
-        outputPath,
-      ]);
-      const stat = await fs.promises.stat(outputPath);
-      return stat.size > 0;
-    } catch (err) {
-      this.logger.warn(`poster extraction failed for ${inputPath}: ${this.errMsg(err)}`);
-      await fs.promises.unlink(outputPath).catch(() => {});
-      return false;
+    // Seek before -i (fast seek) and single-threaded: a 4K HEVC frame only
+    // needs the keyframe it lands on, and the free Render instance has too
+    // little RAM for a multi-threaded decode of the whole GOP.
+    for (const seek of ['0', '00:00:01']) {
+      try {
+        await this.runFfmpeg([
+          '-y',
+          '-threads', '1',
+          '-ss', seek,
+          '-i', inputPath,
+          '-frames:v', '1',
+          '-an',
+          '-q:v', '3',
+          outputPath,
+        ]);
+        const stat = await fs.promises.stat(outputPath);
+        if (stat.size > 0) return true;
+      } catch (err) {
+        this.logger.warn(
+          `poster extraction failed for ${inputPath} at ${seek}: ${this.errMsg(err)}`,
+        );
+      }
     }
+    await fs.promises.unlink(outputPath).catch(() => {});
+    return false;
   }
 
   private runFfmpeg(args: string[]): Promise<void> {
     return new Promise((resolve, reject) => {
       const proc = spawn(this.resolveFfmpegPath(), args, { stdio: ['ignore', 'ignore', 'pipe'] });
       let stderr = '';
+      // ffmpeg can sit on a damaged or truncated input forever; do not let the
+      // backfill (or an upload) hang on that single file.
+      const killTimer = setTimeout(() => proc.kill('SIGKILL'), 2 * 60 * 1000);
       proc.stderr.on('data', (d: Buffer) => {
         stderr += d.toString();
       });
-      proc.on('error', reject);
+      proc.on('error', (err) => {
+        clearTimeout(killTimer);
+        reject(err);
+      });
       proc.on('close', (code) => {
+        clearTimeout(killTimer);
         if (code === 0) resolve();
         else reject(new Error(`ffmpeg exited ${code}: ${stderr.slice(-500)}`));
       });

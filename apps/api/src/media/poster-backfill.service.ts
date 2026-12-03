@@ -28,7 +28,14 @@ export interface PosterBackfillSummary {
   skipped: number;
   failed: number;
   dryRun: boolean;
+  failures: { name: string; error: string }[];
 }
+
+// A download that stops producing bytes is abandoned rather than left to
+// wedge the run; the same for an ffmpeg pass that never exits.
+const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
+const FFMPEG_TIMEOUT_MS = 2 * 60 * 1000;
+const STALE_RUN_MS = 60 * 60 * 1000;
 
 export interface PosterBackfillState {
   running: boolean;
@@ -66,7 +73,12 @@ export class PosterBackfillService {
    */
   start(options: PosterBackfillOptions = {}) {
     if (this.state.running) {
-      return { started: false, reason: 'already running', status: this.state };
+      const startedAt = this.state.startedAt ? Date.parse(this.state.startedAt) : 0;
+      const stale = !startedAt || Date.now() - startedAt > STALE_RUN_MS;
+      if (!stale) {
+        return { started: false, reason: 'already running', status: this.state };
+      }
+      this.logger.warn('Previous poster backfill looks stuck; starting a fresh run.');
     }
     this.state = {
       running: true,
@@ -103,6 +115,7 @@ export class PosterBackfillService {
       skipped: 0,
       failed: 0,
       dryRun: !!options.dryRun,
+      failures: [],
     };
 
     if (!options.dryRun && !this.media.isFfmpegAvailable()) {
@@ -151,7 +164,16 @@ export class PosterBackfillService {
 
       try {
         const stream = await this.storage.readFileStream(file.storageObjectId);
-        await pipeline(stream as NodeJS.ReadableStream, fs.createWriteStream(videoPath));
+        const downloadTimer = setTimeout(() => {
+          (stream as unknown as { destroy?: (err?: Error) => void }).destroy?.(
+            new Error(`download timed out after ${DOWNLOAD_TIMEOUT_MS / 60000} min`),
+          );
+        }, DOWNLOAD_TIMEOUT_MS);
+        try {
+          await pipeline(stream as NodeJS.ReadableStream, fs.createWriteStream(videoPath));
+        } finally {
+          clearTimeout(downloadTimer);
+        }
 
         const posterOk = await this.media.extractPoster(videoPath, posterPath);
         if (!posterOk) {
@@ -190,6 +212,7 @@ export class PosterBackfillService {
       } catch (err) {
         summary.failed += 1;
         const message = err instanceof Error ? err.message : String(err);
+        summary.failures.push({ name: file.name, error: message.slice(0, 300) });
         emit(`${label}: FAILED ${message.slice(0, 160)}`);
       } finally {
         await fs.promises.unlink(videoPath).catch(() => {});
