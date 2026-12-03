@@ -416,7 +416,14 @@ export class TelegramMtprotoProvider implements IStorageProvider {
     const stopped = () => isAborted() || passThrough.destroyed;
     let activeWorkers = workers;
     let failure: unknown = null;
-    let wakeWriter: (() => void) | null = null;
+    // Array of waiters instead of a single slot: a single slot loses wakeups
+    // when two workers finish within the same window.
+    const writerWaiters: Array<() => void> = [];
+
+    const wakeAllWriters = () => {
+      const waiters = writerWaiters.splice(0);
+      for (const w of waiters) w();
+    };
 
     const fetchWorker = async (worker: number) => {
       let index = firstChunk + worker;
@@ -428,27 +435,31 @@ export class TelegramMtprotoProvider implements IStorageProvider {
           requestSize: DOWNLOAD_CHUNK_BYTES,
           stride: DOWNLOAD_CHUNK_BYTES * workers,
         })) {
-          // Keep each worker at most maxAhead chunks ahead of the writer.
+          // Backpressure: wait for room, re-checking after each wakeup so we
+          // never overshoot maxAhead by more than the race window.
           while (ready.size >= maxAhead && !stopped()) {
             await new Promise((resolve) => setTimeout(resolve, 20));
           }
           if (stopped() || failure) return;
+          if (ready.size >= maxAhead) {
+            while (ready.size >= maxAhead && !stopped()) {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            if (stopped() || failure) return;
+          }
           ready.set(index, chunk as Buffer);
-          const wake = wakeWriter;
-          wakeWriter = null;
-          wake?.();
+          wakeAllWriters();
           index += workers;
           if (index > lastChunk) return;
         }
       } catch (err) {
         failure = err;
-        this.recordStorageError(err);
+        // recordStorageError is called once by the outer catch; here we only
+        // tear down the stream so the writer unblocks promptly.
         passThrough.destroy(err as Error);
       } finally {
         activeWorkers -= 1;
-        const wake = wakeWriter;
-        wakeWriter = null;
-        wake?.();
+        wakeAllWriters();
       }
     };
 
@@ -466,8 +477,23 @@ export class TelegramMtprotoProvider implements IStorageProvider {
             throw new Error('Telegram ended the stream before the requested range was delivered');
           }
           await new Promise<void>((resolve) => {
-            wakeWriter = resolve;
-            setTimeout(resolve, 100);
+            let resolved = false;
+            const done = () => {
+              if (resolved) return;
+              resolved = true;
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              // Remove from waiters if still present.
+              const i = writerWaiters.indexOf(waiter);
+              if (i >= 0) writerWaiters.splice(i, 1);
+              done();
+            }, 100);
+            const waiter = () => {
+              clearTimeout(timer);
+              done();
+            };
+            writerWaiters.push(waiter);
           });
           chunk = ready.get(index);
         }

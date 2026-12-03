@@ -278,6 +278,24 @@ export class DriveController {
     fullStream.pipe(res);
   }
 
+  @Get('files/:id/poster')
+  async getFilePoster(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const file = await this.driveService.getFileRecord(user.id, id);
+    if (!file.posterStorageObjectId) {
+      res.status(404).end();
+      return;
+    }
+    const posterStream = await this.driveService.getFileStream(file.posterStorageObjectId);
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    posterStream.on('error', (err: any) => failStream(res, err));
+    posterStream.pipe(res);
+  }
+
   @Post('cleanup/run')
   runManualCleanup(@CurrentUser() user: AuthUser) {
     return this.cleanupService.runCleanup();

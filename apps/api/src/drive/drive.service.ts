@@ -8,10 +8,12 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { AuditService } from '../audit/audit.service';
+import { MediaProcessingService } from '../media/media-processing.service';
 import { StorageBackend } from '@prisma/client';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
 import * as archiver from 'archiver';
 import * as argon2 from 'argon2';
 import { MailService } from '../mail/mail.service';
@@ -29,14 +31,17 @@ export class DriveService {
     private readonly storage: StorageService,
     private readonly audit: AuditService,
     private readonly mail: MailService,
+    private readonly mediaProcessing: MediaProcessingService,
   ) {}
 
   private serializeFile(f: any) {
-    const { storageObject, fileTags, ...rest } = f;
+    const { storageObject, posterStorageObject, fileTags, ...rest } = f;
     return {
       ...rest,
       sizeBytes: f.sizeBytes.toString(),
       storageBackend: storageObject?.backend ?? StorageBackend.LOCAL_DISK,
+      posterStorageObjectId: f.posterStorageObjectId ?? null,
+      posterUrl: posterStorageObject ? `/api/drive/files/${f.id}/poster` : null,
       tags: fileTags ? fileTags.map((ft: any) => ft.tag.name) : [],
     };
   }
@@ -430,13 +435,33 @@ export class DriveService {
       }).catch(() => {});
     }
 
-    const checksumSha256 = file.buffer
+    let checksumSha256 = file.buffer
       ? crypto.createHash('sha256').update(file.buffer).digest('hex')
       : await this.computeFileSha256(file.path);
     const ext = path.extname(file.originalname).replace('.', '').toLowerCase() || 'bin';
 
+    // Optional media processing for videos: faststart remux (so browsers can
+    // play/seek without downloading the whole file) and poster extraction.
+    // Both are best-effort and skipped when ffmpeg is unavailable.
+    let uploadPath = file.path;
+    let uploadSize = file.size;
+    let posterTempPath: string | null = null;
+    if (this.mediaProcessing.isVideo(file.mimetype, file.originalname)) {
+      const remuxed = await this.mediaProcessing.remuxFaststart(file.path);
+      if (remuxed) {
+        uploadPath = remuxed;
+        uploadSize = (await fs.promises.stat(remuxed)).size;
+        checksumSha256 = await MediaProcessingService.sha256File(remuxed);
+        this.logger.log(`Faststart remux applied to ${file.originalname}: ${file.size} -> ${uploadSize} bytes`);
+      }
+      const posterPath = path.join(os.tmpdir(), `noor-poster-${Date.now()}-${path.basename(file.originalname)}.jpg`);
+      const posterOk = await this.mediaProcessing.extractPoster(uploadPath, posterPath);
+      if (posterOk) posterTempPath = posterPath;
+    }
+
     try {
       let storageObjectId: string;
+      let posterStorageObjectId: string | null = null;
 
       const existingStorageObject = await this.prisma.storageObject.findFirst({
         where: {
@@ -450,11 +475,11 @@ export class DriveService {
       } else {
         try {
           const stored = await this.storage.storeFile(backend, {
-            tempFilePath: file.path,
-            buffer: file.buffer,
+            tempFilePath: uploadPath !== file.path ? uploadPath : file.path,
+            buffer: uploadPath === file.path ? file.buffer : undefined,
             fileName: file.originalname,
             mimeType: file.mimetype,
-            sizeBytes: file.size,
+            sizeBytes: uploadSize,
             checksumSha256,
             targetChatId: user.telegramChatTarget || undefined,
           });
@@ -467,11 +492,11 @@ export class DriveService {
             );
             backend = StorageBackend.LOCAL_DISK;
             const fallbackStored = await this.storage.storeFile(backend, {
-              tempFilePath: file.path,
-              buffer: file.buffer,
+              tempFilePath: uploadPath !== file.path ? uploadPath : file.path,
+              buffer: uploadPath === file.path ? file.buffer : undefined,
               fileName: file.originalname,
               mimeType: file.mimetype,
-              sizeBytes: file.size,
+              sizeBytes: uploadSize,
               checksumSha256,
             });
             storageObjectId = fallbackStored.storageObjectId;
@@ -481,25 +506,44 @@ export class DriveService {
         }
       }
 
+      // Store poster (if extracted) as a separate storage object.
+      if (posterTempPath) {
+        try {
+          const posterChecksum = await MediaProcessingService.sha256File(posterTempPath);
+          const posterStored = await this.storage.storeFile(backend, {
+            tempFilePath: posterTempPath,
+            fileName: `.poster.${file.originalname}.jpg`,
+            mimeType: 'image/jpeg',
+            sizeBytes: (await fs.promises.stat(posterTempPath)).size,
+            checksumSha256: posterChecksum,
+            targetChatId: user.telegramChatTarget || undefined,
+          });
+          posterStorageObjectId = posterStored.storageObjectId;
+        } catch (posterErr: any) {
+          this.logger.warn(`Poster storage failed for ${file.originalname}: ${posterErr.message}`);
+        }
+      }
+
       const createdFile = await this.prisma.file.create({
         data: {
           name: file.originalname,
           extension: ext,
           mimeType: file.mimetype,
-          sizeBytes: BigInt(file.size),
+          sizeBytes: BigInt(uploadSize),
           checksumSha256,
           storageObjectId,
+          posterStorageObjectId,
           folderId: targetFolderId || null,
           ownerId: userId,
         },
-        include: { storageObject: true },
+        include: { storageObject: true, posterStorageObject: true },
       });
 
       await this.prisma.fileVersion.create({
         data: {
           fileId: createdFile.id,
           versionNumber: 1,
-          sizeBytes: BigInt(file.size),
+          sizeBytes: BigInt(uploadSize),
           checksumSha256,
           storageObjectId,
         },
@@ -508,7 +552,7 @@ export class DriveService {
       if (user.quota) {
         await this.prisma.userQuota.update({
           where: { userId },
-          data: { usedStorageBytes: { increment: BigInt(file.size) } },
+          data: { usedStorageBytes: { increment: BigInt(uploadSize) } },
         });
       }
 
@@ -545,6 +589,8 @@ export class DriveService {
       };
     } finally {
       await fs.promises.unlink(file.path).catch(() => {});
+      if (uploadPath !== file.path) await fs.promises.unlink(uploadPath).catch(() => {});
+      if (posterTempPath) await fs.promises.unlink(posterTempPath).catch(() => {});
     }
   }
 

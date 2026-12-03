@@ -148,6 +148,7 @@ model StorageObject {
   createdAt         DateTime        @default(now())
 
   files             File[]
+  posterFiles       File[] @relation("FilePoster")
   fileVersions      FileVersion[]
 
   @@index([checksumSha256])
@@ -185,6 +186,8 @@ model File {
   checksumSha256  String
   storageObjectId String
   storageObject   StorageObject  @relation(fields: [storageObjectId], references: [id])
+  posterStorageObjectId String?
+  posterStorageObject   StorageObject? @relation("FilePoster", fields: [posterStorageObjectId], references: [id])
   folderId        String?
   folder          Folder?        @relation(fields: [folderId], references: [id], onDelete: SetNull)
   ownerId         String

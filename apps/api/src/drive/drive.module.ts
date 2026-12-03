@@ -4,12 +4,13 @@ import { DriveController } from './drive.controller';
 import { CleanupService } from './cleanup.service';
 import { CleanupController } from './cleanup.controller';
 import { StorageModule } from '../storage/storage.module';
+import { MediaProcessingService } from '../media/media-processing.service';
 
 @Module({
   imports: [StorageModule],
   controllers: [DriveController, CleanupController],
-  providers: [DriveService, CleanupService],
-  exports: [DriveService, CleanupService],
+  providers: [DriveService, CleanupService, MediaProcessingService],
+  exports: [DriveService, CleanupService, MediaProcessingService],
 })
 export class DriveModule {}
 
