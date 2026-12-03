@@ -9,6 +9,9 @@ const VIDEO_MIME_PREFIX = 'video/';
 const VIDEO_EXTENSIONS = new Set([
   'mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', '3gp', 'flv', 'wmv', 'ts',
 ]);
+// Only the ISO-BMFF family understands -movflags +faststart; running ffmpeg on
+// an mkv/webm/avi just burns a pass and produces no faststart box.
+const FASTSTART_EXTENSIONS = new Set(['mp4', 'mov', 'm4v']);
 
 @Injectable()
 export class MediaProcessingService {
@@ -49,6 +52,12 @@ export class MediaProcessingService {
     }
     this.ffmpegPath = 'ffmpeg';
     return this.ffmpegPath;
+  }
+
+  canFaststart(mimeType: string, fileName: string): boolean {
+    if (!this.isVideo(mimeType, fileName)) return false;
+    const ext = path.extname(fileName).replace('.', '').toLowerCase();
+    return FASTSTART_EXTENSIONS.has(ext);
   }
 
   isFfmpegAvailable(): boolean {

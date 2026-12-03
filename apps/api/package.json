@@ -8,6 +8,7 @@
     "start": "node --max-old-space-size=220 dist/src/main",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
+    "media:backfill-posters": "ts-node src/media/backfill-posters.cli.ts",
     "seed": "ts-node prisma/seed.ts",
     "test": "jest --passWithNoTests",
     "test:e2e": "jest --config ./test/jest-e2e.json"

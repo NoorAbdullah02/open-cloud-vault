@@ -447,12 +447,16 @@ export class DriveService {
     let uploadSize = file.size;
     let posterTempPath: string | null = null;
     if (this.mediaProcessing.isVideo(file.mimetype, file.originalname)) {
-      const remuxed = await this.mediaProcessing.remuxFaststart(file.path);
-      if (remuxed) {
-        uploadPath = remuxed;
-        uploadSize = (await fs.promises.stat(remuxed)).size;
-        checksumSha256 = await MediaProcessingService.sha256File(remuxed);
-        this.logger.log(`Faststart remux applied to ${file.originalname}: ${file.size} -> ${uploadSize} bytes`);
+      // mkv/webm/avi have no faststart box, so they skip the remux pass and
+      // only get a poster.
+      if (this.mediaProcessing.canFaststart(file.mimetype, file.originalname)) {
+        const remuxed = await this.mediaProcessing.remuxFaststart(file.path);
+        if (remuxed) {
+          uploadPath = remuxed;
+          uploadSize = (await fs.promises.stat(remuxed)).size;
+          checksumSha256 = await MediaProcessingService.sha256File(remuxed);
+          this.logger.log(`Faststart remux applied to ${file.originalname}: ${file.size} -> ${uploadSize} bytes`);
+        }
       }
       const posterPath = path.join(os.tmpdir(), `noor-poster-${Date.now()}-${path.basename(file.originalname)}.jpg`);
       const posterOk = await this.mediaProcessing.extractPoster(uploadPath, posterPath);

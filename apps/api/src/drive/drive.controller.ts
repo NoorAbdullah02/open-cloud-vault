@@ -18,11 +18,14 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import * as os from 'os';
 import { Response, Request } from 'express';
-import { StorageBackend } from '@prisma/client';
+import { Role, StorageBackend } from '@prisma/client';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../common/guards/roles.guard';
+import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser, AuthUser } from '../common/decorators/current-user.decorator';
 import { DriveService } from './drive.service';
 import { CleanupService } from './cleanup.service';
+import { PosterBackfillService } from '../media/poster-backfill.service';
 
 // A storage stream can fail after the response object is prepared (expired
 // Telegram file reference, lost connection). Without this the request died as an
@@ -90,6 +93,7 @@ export class DriveController {
   constructor(
     private readonly driveService: DriveService,
     private readonly cleanupService: CleanupService,
+    private readonly posterBackfill: PosterBackfillService,
   ) {}
 
   @Get()
@@ -517,6 +521,30 @@ export class DriveController {
   @Get('health')
   getVaultHealth() {
     return this.driveService.getVaultHealth();
+  }
+
+  // One-off poster backfill for videos uploaded before poster extraction
+  // existed. Runs inside the API so it reuses the Telegram session the vault
+  // already holds; a separate CLI on another machine hits AUTH_KEY_DUPLICATED.
+  @Post('maintenance/backfill-posters')
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPER_ADMIN)
+  startPosterBackfill(
+    @Body('limit') limit?: number,
+    @Body('dryRun') dryRun?: boolean,
+  ) {
+    const parsedLimit = Number(limit);
+    return this.posterBackfill.start({
+      limit: Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.floor(parsedLimit) : undefined,
+      dryRun: dryRun === true,
+    });
+  }
+
+  @Get('maintenance/backfill-posters')
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPER_ADMIN)
+  getPosterBackfillStatus() {
+    return this.posterBackfill.getStatus();
   }
 
   // Which instance answered, so two API instances sharing one Telegram session
