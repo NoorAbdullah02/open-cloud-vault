@@ -1170,7 +1170,10 @@ export class DriveService {
   }
 
   getStorageDeployment() {
-    return this.storage.getDeploymentInfo();
+    return {
+      ...this.storage.getDeploymentInfo(),
+      media: this.mediaProcessing.getDiagnostics(),
+    };
   }
 
   getVaultHealth() {

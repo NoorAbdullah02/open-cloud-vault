@@ -23,6 +23,7 @@ interface CustomVideoPlayerProps {
   fileSize?: string | number;
   className?: string;
   autoPlay?: boolean;
+  poster?: string;
   onDownload?: () => void;
 }
 
@@ -32,6 +33,7 @@ export default function CustomVideoPlayer({
   fileSize,
   className = '',
   autoPlay = true,
+  poster,
   onDownload,
 }: CustomVideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -325,6 +327,7 @@ export default function CustomVideoPlayer({
       <video
         ref={videoRef}
         src={src}
+        poster={poster}
         onClick={togglePlay}
         playsInline
         preload="metadata"

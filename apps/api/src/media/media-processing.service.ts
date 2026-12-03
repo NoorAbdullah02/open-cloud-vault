@@ -14,6 +14,7 @@ const VIDEO_EXTENSIONS = new Set([
 export class MediaProcessingService {
   private readonly logger = new Logger(MediaProcessingService.name);
   private ffmpegAvailable: boolean | null = null;
+  private ffmpegPath: string | null = null;
 
   isVideo(mimeType: string, fileName: string): boolean {
     if (mimeType && mimeType.startsWith(VIDEO_MIME_PREFIX)) return true;
@@ -21,16 +22,53 @@ export class MediaProcessingService {
     return VIDEO_EXTENSIONS.has(ext);
   }
 
+  // Render's native Node runtime has no apt, so ffmpeg comes from the
+  // ffmpeg-static package (a prebuilt binary installed with node_modules).
+  // FFMPEG_PATH still wins so a custom image can point at its own build.
+  resolveFfmpegPath(): string {
+    if (this.ffmpegPath) return this.ffmpegPath;
+    const candidates: string[] = [];
+    if (process.env.FFMPEG_PATH) candidates.push(process.env.FFMPEG_PATH);
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const staticPath = require('ffmpeg-static') as string | null;
+      if (typeof staticPath === 'string' && staticPath) candidates.push(staticPath);
+    } catch {
+      // package not installed: fall through to PATH lookup
+    }
+    candidates.push('ffmpeg');
+
+    for (const candidate of candidates) {
+      try {
+        execFileSync(candidate, ['-version'], { stdio: 'ignore', timeout: 5000 });
+        this.ffmpegPath = candidate;
+        return candidate;
+      } catch {
+        // try the next candidate
+      }
+    }
+    this.ffmpegPath = 'ffmpeg';
+    return this.ffmpegPath;
+  }
+
   isFfmpegAvailable(): boolean {
     if (this.ffmpegAvailable !== null) return this.ffmpegAvailable;
     try {
-      execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 5000 });
+      execFileSync(this.resolveFfmpegPath(), ['-version'], { stdio: 'ignore', timeout: 5000 });
       this.ffmpegAvailable = true;
     } catch {
       this.ffmpegAvailable = false;
       this.logger.warn('ffmpeg not found; faststart remux and poster extraction disabled.');
     }
     return this.ffmpegAvailable;
+  }
+
+  getDiagnostics() {
+    const available = this.isFfmpegAvailable();
+    return {
+      ffmpegAvailable: available,
+      ffmpegPath: available ? this.resolveFfmpegPath() : null,
+    };
   }
 
   async remuxFaststart(inputPath: string): Promise<string | null> {
@@ -79,7 +117,7 @@ export class MediaProcessingService {
 
   private runFfmpeg(args: string[]): Promise<void> {
     return new Promise((resolve, reject) => {
-      const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      const proc = spawn(this.resolveFfmpegPath(), args, { stdio: ['ignore', 'ignore', 'pipe'] });
       let stderr = '';
       proc.stderr.on('data', (d: Buffer) => {
         stderr += d.toString();

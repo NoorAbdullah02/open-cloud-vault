@@ -79,6 +79,7 @@ import {
   apiFetch,
   clearStoredTokens,
   fetchAuthorizedBlobUrl,
+  fetchPosterBlobUrl,
   getApiUrl,
   getStoredTokens,
   uploadFileWithProgress,
@@ -273,6 +274,7 @@ function extractParagraphs(xml: string): string[] {
 }
 
 const thumbnailCache = new Map<string, string>();
+const posterCache = new Map<string, string>();
 const textSnippetCache = new Map<string, string>();
 const docPreviewCache = new Map<string, DocCardPreview>();
 const driveViewCache = new Map<string, { folders: any[]; files: any[]; breadcrumbs: any[] }>();
@@ -346,14 +348,17 @@ function FileThumbnail({
   extension,
   fileName,
   fallbackIcon,
+  hasPoster,
 }: {
   fileId: string;
   mimeType: string;
   extension?: string;
   fileName?: string;
   fallbackIcon: React.ReactNode;
+  hasPoster?: boolean;
 }) {
   const [src, setSrc] = useState<string | null>(thumbnailCache.get(fileId) || null);
+  const [poster, setPoster] = useState<string | null>(posterCache.get(fileId) || null);
   const [snippet, setSnippet] = useState<string | null>(textSnippetCache.get(fileId) || null);
   const [docPreview, setDocPreview] = useState<DocCardPreview | null>(
     docPreviewCache.get(fileId) || null,
@@ -385,6 +390,26 @@ function FileThumbnail({
     ext === 'csv';
   const isVideo = m.startsWith('video/') || ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'ogv', '3gp', 'wmv', 'flv', 'ts'].includes(ext);
   const isAudio = m.startsWith('audio/') || ['mp3', 'wav', 'm4a', 'flac', 'aac', 'ogg', 'opus', 'wma'].includes(ext);
+
+  // Video poster frame (extracted server-side on upload).
+  useEffect(() => {
+    if (!isVideo || !hasPoster) return;
+    if (posterCache.has(fileId)) {
+      setPoster(posterCache.get(fileId)!);
+      return;
+    }
+    let cancelled = false;
+    fetchPosterBlobUrl(fileId)
+      .then((url) => {
+        if (!url) return;
+        posterCache.set(fileId, url);
+        if (!cancelled) setPoster(url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fileId, isVideo, hasPoster]);
 
   useEffect(() => {
     if (!mimeType.startsWith('image/') && !isText && !isPdf && !isPptx && !isDocx) return;
@@ -655,6 +680,27 @@ function FileThumbnail({
   }
 
   // 5. Video Preview Card
+  if (isVideo && poster) {
+    return (
+      <div className="relative w-full h-full overflow-hidden">
+        <img
+          src={poster}
+          alt=""
+          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+        <div className="absolute inset-0 flex items-center justify-center">
+          <span className="w-9 h-9 rounded-full bg-black/55 backdrop-blur-sm border border-white/25 flex items-center justify-center shadow-lg">
+            <Play className="w-4 h-4 text-white fill-white ml-0.5" />
+          </span>
+        </div>
+        <span className="absolute bottom-1.5 right-2 text-[9px] font-bold uppercase tracking-wider text-white/85">
+          Video
+        </span>
+      </div>
+    );
+  }
+
   if (isVideo) {
     const title = cleanTitleFromFileName(fileName) || 'Video Media';
     return (
@@ -796,6 +842,7 @@ function DriveDashboardContent() {
     allImageFiles?: any[];
     videoIndex?: number;
     allVideoFiles?: any[];
+    posterUrl?: string;
   } | null>(null);
   const [activeAudioTrack, setActiveAudioTrack] = useState<AudioTrack | null>(null);
   const [storageModalOpen, setStorageModalOpen] = useState(false);
@@ -1957,7 +2004,20 @@ function DriveDashboardContent() {
       allImageFiles,
       videoIndex: videoIndex !== undefined && videoIndex !== -1 ? videoIndex : 0,
       allVideoFiles,
+      posterUrl: posterCache.get(file.id) || undefined,
     });
+
+    if (isVid && file.posterStorageObjectId) {
+      fetchPosterBlobUrl(file.id)
+        .then((url) => {
+          if (!url) return;
+          posterCache.set(file.id, url);
+          setPreviewModal((prev) =>
+            prev && prev.file.id === file.id ? { ...prev, posterUrl: url } : prev,
+          );
+        })
+        .catch(() => {});
+    }
   };
 
   const navigatePreviewImage = (direction: 1 | -1) => {
@@ -4180,6 +4240,7 @@ function DriveDashboardContent() {
                                 extension={file.extension}
                                 fileName={file.name}
                                 fallbackIcon={visual.icon}
+                                hasPoster={!!file.posterStorageObjectId}
                               />
                               <button
                                 onClick={(e) => {
@@ -4937,6 +4998,7 @@ function DriveDashboardContent() {
                   src={previewModal.url}
                   fileName={previewModal.file.name}
                   fileSize={previewModal.file.sizeBytes}
+                  poster={previewModal.posterUrl}
                   autoPlay
                   onDownload={() => handleDownload(previewModal.file)}
                 />

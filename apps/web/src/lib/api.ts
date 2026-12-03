@@ -103,6 +103,27 @@ export async function fetchAuthorizedBlobUrl(fileId: string): Promise<string> {
   return URL.createObjectURL(blob);
 }
 
+// Videos uploaded after media processing have a JPEG poster frame. Returns null
+// when the file has no poster (older uploads, ffmpeg unavailable).
+export async function fetchPosterBlobUrl(fileId: string): Promise<string | null> {
+  let { accessToken } = getStoredTokens();
+  const load = () =>
+    fetch(`${getApiUrl()}/drive/files/${fileId}/poster`, {
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+    });
+  let res = await load();
+  if (res.status === 401) {
+    const refreshed = await tryRefreshTokens();
+    if (refreshed) {
+      accessToken = getStoredTokens().accessToken;
+      res = await load();
+    }
+  }
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
 export interface UploadProgressInfo {
   loadedBytes: number;
   totalBytes: number;
