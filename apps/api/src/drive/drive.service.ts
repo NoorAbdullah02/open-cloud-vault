@@ -1075,8 +1075,20 @@ export class DriveService {
     const file = await this.prisma.file.findUnique({ where: { id: fileId } });
     if (!file || file.ownerId !== userId) throw new NotFoundException('File not found');
 
+    const posterStorageObjectId = file.posterStorageObjectId;
     await this.prisma.file.delete({ where: { id: fileId } });
     await this.storage.deleteStoredObject(file.storageObjectId);
+
+    // The poster frame is its own StorageObject; drop it too, unless a
+    // re-upload of the same video is still pointing at it.
+    if (posterStorageObjectId && posterStorageObjectId !== file.storageObjectId) {
+      const stillReferenced = await this.prisma.file.count({
+        where: { posterStorageObjectId },
+      });
+      if (stillReferenced === 0) {
+        await this.storage.deleteStoredObject(posterStorageObjectId).catch(() => {});
+      }
+    }
 
     await this.prisma.userQuota.updateMany({
       where: { userId },
